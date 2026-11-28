@@ -12,6 +12,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../core/Firewall.h"
+
 namespace cx {
 
 using Microsoft::WRL::ComPtr;
@@ -50,6 +52,10 @@ class MainWindow {
   void PageNearby(float x, float& y, float w);
   void PageActivity(float x, float& y, float w);
   void PageSettings(float x, float& y, float w);
+  void PageRemotes(float x, float& y, float w);
+  void PageBrowse(float x, float& y, float w);
+  void TransfersPanel(float x, float& y, float w);
+  void PairRemote(std::string host, int port, std::string fingerprint, std::string name);
   void Header(float x, float& y, float w, std::wstring_view title, std::wstring_view sub);
 
   // primitives
@@ -77,6 +83,8 @@ class MainWindow {
   void Navigate(int page);
   void AddFolder();
   void ToggleLan();
+  void RefreshFirewall();
+  void FixFirewall();
   void CopyText(const std::wstring& s);
   void OpenUrl(const std::wstring& url);
   void SaveDeviceName();
@@ -107,7 +115,7 @@ class MainWindow {
   float W_ = 0, H_ = 0;
 
   int page_ = 0;
-  float scroll_[7] = {};
+  float scroll_[8] = {};
   float maxScroll_ = 0;
   D2D1_POINT_2F mouse_{-1, -1};
   D2D1_RECT_F clip_{};
@@ -119,6 +127,7 @@ class MainWindow {
   int hoverHit_ = -1;
   RECT editRect_{};
   bool editVisible_ = false;
+  fw::Status fw_;
 };
 
 }  // namespace cx

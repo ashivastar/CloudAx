@@ -25,6 +25,7 @@ import com.axaption.cloudax.ui.DeviceScreen
 import com.axaption.cloudax.ui.FilesScreen
 import com.axaption.cloudax.ui.HomeScreen
 import com.axaption.cloudax.ui.PairScreen
+import com.axaption.cloudax.ui.ShareScreen
 import com.axaption.cloudax.ui.TransfersScreen
 
 /** Screens. Encoded as strings so the back stack survives rotation. */
@@ -32,6 +33,7 @@ sealed interface Screen {
     data object Home : Screen
     data object Transfers : Screen
     data object About : Screen
+    data object Share : Screen
     data class Pair(val peerId: String? = null) : Screen
     data class Device(val id: String) : Screen
     data class Files(val deviceId: String, val folderId: String, val path: String) : Screen
@@ -40,6 +42,7 @@ sealed interface Screen {
         Home -> "home"
         Transfers -> "transfers"
         About -> "about"
+        Share -> "share"
         is Pair -> "pair|${peerId ?: ""}"
         is Device -> "device|$id"
         is Files -> "files|$deviceId|$folderId|$path"
@@ -51,6 +54,7 @@ sealed interface Screen {
             return when (p[0]) {
                 "transfers" -> Transfers
                 "about" -> About
+                "share" -> Share
                 "pair" -> Pair(p.getOrNull(1)?.ifBlank { null })
                 "device" -> Device(p[1])
                 "files" -> Files(p[1], p[2], p[3])
@@ -93,6 +97,8 @@ private fun CloudAxApp(model: AppModel) {
         NavigationBar {
             NavigationBarItem(screen == Screen.Home, { nav.root(Screen.Home) },
                 icon = { Icon(painterResource(R.drawable.ic_computer), null) }, label = { Text("Devices") })
+            NavigationBarItem(screen == Screen.Share, { nav.root(Screen.Share) },
+                icon = { Icon(painterResource(R.drawable.ic_folder), null) }, label = { Text("Share") })
             NavigationBarItem(screen == Screen.Transfers, { nav.root(Screen.Transfers) },
                 icon = { Icon(painterResource(R.drawable.ic_swap), null) }, label = { Text(if (active > 0) "Transfers ($active)" else "Transfers") })
             NavigationBarItem(screen == Screen.About, { nav.root(Screen.About) },
@@ -104,6 +110,7 @@ private fun CloudAxApp(model: AppModel) {
         Screen.Home -> HomeScreen(model, nav, bottom)
         Screen.Transfers -> TransfersScreen(model, bottom)
         Screen.About -> AboutScreen(model, bottom)
+        Screen.Share -> ShareScreen(model, bottom)
         is Screen.Pair -> PairScreen(model, nav, screen.peerId)
         is Screen.Device -> DeviceScreen(model, nav, screen.id)
         is Screen.Files -> FilesScreen(model, nav, screen)

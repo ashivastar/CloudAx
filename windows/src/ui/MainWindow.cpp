@@ -7,6 +7,8 @@
 #include <algorithm>
 
 #include "../core/App.h"
+#include "../core/Remotes.h"
+#include "InputBox.h"
 #include "../core/Util.h"
 #include "../../res/resource.h"
 
@@ -46,8 +48,10 @@ struct NavItem {
   const wchar_t* glyph;
   const wchar_t* label;
 };
-const NavItem kNav[] = {{G_HOME, L"Overview"},       {G_FOLDER, L"Shared folders"}, {G_LINK, L"Pairing"}, {G_PEOPLE, L"Connected apps"},
-                        {G_WIFI, L"Nearby devices"}, {G_HISTORY, L"Activity"},      {G_SETTINGS, L"Settings"}};
+const NavItem kNav[] = {{G_HOME, L"Overview"},       {G_FOLDER, L"Shared folders"}, {G_LINK, L"Pairing"},   {G_PEOPLE, L"Connected apps"},
+                        {G_WIFI, L"Nearby devices"}, {G_HISTORY, L"Activity"},      {G_SETTINGS, L"Settings"}, {G_PHONE, L"Phones & devices"}};
+// Sidebar order (page ids): "Phones & devices" sits after "Connected apps".
+const int kNavOrder[] = {0, 1, 2, 3, 7, 4, 5, 6};
 
 D2D1_COLOR_F Hex(uint32_t rgb, float a = 1.f) { return D2D1::ColorF(rgb, a); }
 D2D1_COLOR_F Alpha(D2D1_COLOR_F c, float a) { return {c.r, c.g, c.b, a}; }
@@ -129,6 +133,7 @@ bool MainWindow::Create(HINSTANCE inst, bool startHidden) {
   CreateEditFont();
   ApplyTheme();
   TrayIcon(true);
+  RefreshFirewall();
   SetTimer(hwnd_, kTimer, 1000, nullptr);
   if (!startHidden) {
     ShowWindow(hwnd_, SW_SHOWNORMAL);
@@ -363,6 +368,7 @@ void MainWindow::Paint() {
     case 4: PageNearby(x, y, w); break;
     case 5: PageActivity(x, y, w); break;
     case 6: PageSettings(x, y, w); break;
+    case 7: PageRemotes(x, y, w); break;
   }
   maxScroll_ = std::max(0.f, (y - top + 40) - H_);
   rt_->PopAxisAlignedClip();
@@ -394,7 +400,7 @@ void MainWindow::DrawSidebar() {
   Text(L"by Axaption", {66, 39, kSide - 10, 56}, fSmall_.Get(), p_.text3);
 
   float y = 86;
-  for (int i = 0; i < (int)std::size(kNav); ++i) {
+  for (int i : kNavOrder) {
     D2D1_RECT_F r{12, y, kSide - 12, y + 38};
     bool active = page_ == i, hov = Hover(r);
     if (active) Fill(r, Alpha(p_.accent, light_ ? 0.10f : 0.16f), 8);
@@ -648,6 +654,11 @@ void MainWindow::PagePairing(float x, float& y, float w) {
             p_.warn, G_PHONE);
     float bw = ButtonWidth(L"Allow on this network", G_WIFI);
     Button({x + w - bw, y - 16 - 46, x + w, y - 16 - 8}, L"Allow on this network", Btn::Primary, [this] { ToggleLan(); }, G_WIFI);
+  } else if (fw_.blocked()) {
+    Callout(x, y, w - 130, L"Windows Firewall is blocking phones from reaching this PC. Fix it once and phones on your home Wi-Fi can connect.",
+            p_.warn, G_WARN);
+    float bw = ButtonWidth(L"Fix", G_SHIELD);
+    Button({x + w - bw, y - 16 - 46, x + w, y - 16 - 8}, L"Fix", Btn::Primary, [this] { FixFirewall(); }, G_SHIELD);
   } else {
     Callout(x, y, w, L"Phones on this Wi-Fi find this PC automatically in the CloudAx Android app. Check that the key it shows matches this PC's fingerprint.",
             p_.ok, G_PHONE);
@@ -895,7 +906,8 @@ void MainWindow::PageSettings(float x, float& y, float w) {
 
   // local network access
   h = 112;
-  Card({x, y, x + w, y + h});
+  bool fwWarn = app.lanRunning && fw_.blocked();
+  Card({x, y, x + w, y + h + (fwWarn ? 52.f : 0.f)});
   Text(L"Allow phones and devices on this network", {x + 20, y + 18, x + w - 80, y + 40}, fBold_.Get(), p_.text);
   std::wstring lanSub;
   D2D1_COLOR_F lanColor = p_.text3;
@@ -915,9 +927,21 @@ void MainWindow::PageSettings(float x, float& y, float w) {
     lanSub = L"Off. Paired phones can only reach this PC when this is on.";
   }
   Text(lanSub, {x + 20, y + 40, x + w - 80, y + 60}, fSmall_.Get(), lanColor);
-  Text(L"Only apps you paired with a code can use it. Windows may ask to allow CloudAx through the firewall: choose Private networks.",
+  Text(L"Only apps you paired with a code can use it. CloudAx is only opened in Windows Firewall for Private (home) networks.",
        {x + 20, y + 64, x + w - 80, y + 100}, fSmall_.Get(), p_.text3, Align::Left, true);
   Toggle(x + w - 60, y + 26, c.lanEnabled, [this] { ToggleLan(); });
+  if (fwWarn) {
+    std::wstring why = !fw_.publicNetworks.empty()
+                           ? L"Windows Firewall blocks phones: \"" + fw_.publicNetworks[0] + L"\" is set to Public."
+                           : L"Windows Firewall blocks phones: CloudAx isn't allowed on private networks yet.";
+    D2D1_RECT_F wr{x + 20, y + 104, x + w - 20, y + 150};
+    Fill(wr, Alpha(p_.warn, light_ ? 0.10f : 0.14f), 8);
+    Text(G_WARN, {wr.left + 12, wr.top, wr.left + 32, wr.bottom}, fIcon_.Get(), p_.warn);
+    float fb = ButtonWidth(L"Fix", G_SHIELD);
+    Text(why, {wr.left + 40, wr.top, wr.right - fb - 20, wr.bottom}, fSmall_.Get(), p_.text);
+    Button({wr.right - fb - 6, wr.top + 6, wr.right - 6, wr.bottom - 6}, L"Fix", Btn::Primary, [this] { FixFirewall(); }, G_SHIELD);
+    h += 52;
+  }
   y += h + 14;
 
   // about
@@ -932,6 +956,286 @@ void MainWindow::PageSettings(float x, float& y, float w) {
   float b = ButtonWidth(L"Open data folder", G_OPEN);
   Button({x + 20, iy + 2, x + 20 + b, iy + 36}, L"Open data folder", Btn::Normal, [this] { OpenUrl(AppDataDir()); }, G_OPEN);
   y += h + 14;
+}
+
+// ---------------------------------------------------------------------- Phones & devices (this PC as a client)
+
+static std::string JoinPath(const std::string& parent, const std::string& name) { return parent == "/" ? "/" + name : parent + "/" + name; }
+
+void MainWindow::PageRemotes(float x, float& y, float w) {
+  auto& R = Remotes::I();
+  bool browsing;
+  {
+    std::lock_guard lk(R.mu);
+    browsing = !R.browse.deviceId.empty();
+  }
+  if (browsing) return PageBrowse(x, y, w);
+
+  auto& app = App::I();
+  std::vector<RemoteLink> links;
+  std::vector<Peer> peers;
+  {
+    std::lock_guard lk(app.mu);
+    links = app.cfg.remotes;
+    peers = app.peers;
+  }
+  std::map<std::string, RemoteStatus> status;
+  {
+    std::lock_guard lk(R.mu);
+    status = R.status;
+  }
+
+  float bw = ButtonWidth(L"Pair by address", G_ADD);
+  Button({x + w - bw, y + 2, x + w, y + 38}, L"Pair by address", Btn::Normal, [this] { PairRemote("", 0, "", ""); }, G_ADD);
+  Header(x, y, w - bw - 20, L"Phones & devices", L"Open folders that your phone shares with this PC.");
+
+  if (links.empty()) {
+    Empty(x, y, w, G_PHONE, L"No phones paired yet",
+          L"On the phone: CloudAx → Share → turn on Share folders, add a folder, then create a pairing code.");
+  }
+  for (auto& l : links) {
+    RemoteStatus s = status[l.deviceId];
+    float h = 78 + (s.online && !s.revoked ? s.folders.size() * 48.f : 0.f) + (!s.error.empty() ? 26.f : 0.f);
+    Card({x, y, x + w, y + h});
+    Fill({x + 18, y + 18, x + 58, y + 58}, Alpha(p_.accent, 0.14f), 10);
+    Text(G_PHONE, {x + 18, y + 18, x + 58, y + 58}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover, Align::Center);
+    float rw = ButtonWidth(L"Remove", G_DELETE);
+    Button({x + w - 18 - rw, y + 20, x + w - 18, y + 54}, L"Remove", Btn::Danger, [this, id = l.deviceId, n = l.name] {
+      std::wstring q = L"Remove \"" + Widen(n) + L"\"?\n\nThis PC forgets the phone and gives up its access. You can pair again any time.";
+      if (MessageBoxW(hwnd_, q.c_str(), L"CloudAx", MB_YESNO | MB_ICONQUESTION) == IDYES) Remotes::I().Forget(id);
+    }, G_DELETE);
+    Text(Widen(l.name), {x + 72, y + 16, x + w - rw - 40, y + 38}, fBold_.Get(), p_.text);
+    std::wstring line = !s.checked ? L"Checking…"
+                        : s.revoked ? L"Access removed on the phone"
+                        : s.online  ? L"Online · " + std::to_wstring(s.latencyMs) + L" ms · " + Widen(s.os)
+                                    : L"Offline · open CloudAx on the phone with sharing on";
+    Dot(x + 76, y + 48, 4, s.online && !s.revoked ? p_.ok : s.revoked ? p_.bad : p_.text3);
+    Text(line, {x + 86, y + 38, x + w - rw - 40, y + 58}, fSmall_.Get(), p_.text3);
+    float fy = y + 70;
+    if (!s.error.empty()) {
+      Text(Widen(s.error), {x + 72, fy, x + w - 18, fy + 22}, fSmall_.Get(), s.revoked ? p_.bad : p_.warn);
+      fy += 26;
+    }
+    if (s.online && !s.revoked) {
+      for (auto& f : s.folders) {
+        Fill({x + 72, fy, x + w - 18, fy + 1}, p_.line);
+        Text(G_FOLDER, {x + 72, fy + 4, x + 96, fy + 44}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover);
+        Text(Widen(f.name) + (f.readOnly ? L"  · read-only" : L""), {x + 102, fy + 4, x + w - 140, fy + 44}, fBody_.Get(), p_.text);
+        float ob = ButtonWidth(L"Open");
+        Button({x + w - 18 - ob, fy + 8, x + w - 18, fy + 40}, L"Open", Btn::Primary,
+               [id = l.deviceId, fid = f.id, fn = f.name] { Remotes::I().Open(id, fid, fn, "/"); }, nullptr, s.can("files.read"));
+        fy += 48;
+      }
+    }
+    y += h + 10;
+  }
+
+  // phones announcing themselves on this network
+  std::vector<Peer> unpaired;
+  for (auto& p : peers)
+    if (p.platform == "android" && std::none_of(links.begin(), links.end(), [&](const RemoteLink& l) { return l.deviceId == p.id; }))
+      unpaired.push_back(p);
+  if (!unpaired.empty()) {
+    y += 8;
+    Text(L"On this network", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
+    y += 30;
+    for (auto& p : unpaired) {
+      float h = 70;
+      Card({x, y, x + w, y + h});
+      Text(G_PHONE, {x + 18, y, x + 58, y + h}, fIcon_.Get(), p_.text2, Align::Center);
+      Text(Widen(p.name), {x + 72, y + 14, x + w - 160, y + 36}, fBold_.Get(), p_.text);
+      Text(p.tlsPort ? Widen(p.ip) + L" · ready to pair" : Widen(p.ip) + L" · sharing is off on this phone", {x + 72, y + 36, x + w - 160, y + 56},
+           fSmall_.Get(), p.tlsPort ? p_.text3 : p_.warn);
+      float pb = ButtonWidth(L"Pair", G_LINK);
+      Button({x + w - 18 - pb, y + 17, x + w - 18, y + 53}, L"Pair", Btn::Primary,
+             [this, p] { PairRemote(p.ip, p.tlsPort, p.fingerprint, p.name); }, G_LINK, p.tlsPort > 0);
+      y += h + 10;
+    }
+  }
+  TransfersPanel(x, y, w);
+}
+
+void MainWindow::PageBrowse(float x, float& y, float w) {
+  auto& R = Remotes::I();
+  Remotes::Browse b;
+  RemoteStatus s;
+  {
+    std::lock_guard lk(R.mu);
+    b = R.browse;
+    s = R.status[b.deviceId];
+  }
+  std::wstring device;
+  {
+    auto& app = App::I();
+    std::lock_guard lk(app.mu);
+    for (auto& l : app.cfg.remotes)
+      if (l.deviceId == b.deviceId) device = Widen(l.name);
+  }
+  bool readOnly = false;
+  for (auto& f : s.folders)
+    if (f.id == b.folderId) readOnly = f.readOnly;
+  bool canWrite = s.can("files.write") && !readOnly, canDelete = s.can("files.delete") && !readOnly;
+
+  Button({x, y, x + ButtonWidth(L"Phones & devices", G_OPEN) - 4, y + 32}, L"Phones & devices", Btn::Ghost, [] { Remotes::I().Close(); }, L"\uE72B");
+  y += 44;
+  float bx = x + w;
+  float b1 = ButtonWidth(L"Refresh", G_REFRESH), b2 = ButtonWidth(L"New folder", G_ADD), b3 = ButtonWidth(L"Upload", G_OPEN);
+  bx -= b1;
+  Button({bx, y + 2, bx + b1, y + 38}, L"Refresh", Btn::Normal, [] { Remotes::I().Reload(); }, G_REFRESH);
+  bx -= b2 + 10;
+  Button({bx, y + 2, bx + b2, y + 38}, L"New folder", Btn::Normal, [this] {
+    auto n = InputBox(hwnd_, L"New folder", L"Name of the new folder on the phone:");
+    if (n && !n->empty()) Remotes::I().Mkdir(Narrow(*n));
+  }, G_ADD, canWrite);
+  bx -= b3 + 10;
+  Button({bx, y + 2, bx + b3, y + 38}, L"Upload", Btn::Primary, [this] {
+    ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+    DWORD o = 0;
+    dlg->GetOptions(&o);
+    dlg->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+    dlg->SetTitle(L"Choose files to send to the phone");
+    if (FAILED(dlg->Show(hwnd_))) return;
+    ComPtr<IShellItemArray> items;
+    if (FAILED(dlg->GetResults(&items))) return;
+    DWORD count = 0;
+    items->GetCount(&count);
+    std::vector<std::wstring> files;
+    for (DWORD i = 0; i < count; ++i) {
+      ComPtr<IShellItem> it;
+      PWSTR p = nullptr;
+      if (SUCCEEDED(items->GetItemAt(i, &it)) && SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) files.push_back(p);
+      CoTaskMemFree(p);
+    }
+    Remotes::I().Upload(files);
+  }, G_OPEN, canWrite);
+  Header(x, y, bx - x - 20, device + L" · " + Widen(b.folderName), b.path == "/" ? L"Shared folder on the phone" : Widen(b.path));
+
+  if (!canWrite || !canDelete)
+    Callout(x, y, w,
+            readOnly ? L"This folder is read-only on the phone." : L"Some actions are off. On the phone: CloudAx → Share → allow “Upload & edit” / “Delete” for this PC.",
+            p_.accent, G_INFO);
+  if (!b.error.empty()) Callout(x, y, w, Widen(b.error), p_.bad, G_WARN);
+
+  size_t rows = b.entries.size() + (b.path != "/" ? 1 : 0);
+  float h = rows ? 12 + rows * 46.f : 120.f;
+  Card({x, y, x + w, y + h});
+  if (!rows) {
+    Text(b.loading ? L"Loading…" : L"This folder is empty.", {x, y, x + w, y + h}, fBody_.Get(), p_.text2, Align::Center);
+  }
+  float ry = y + 6;
+  auto row = [&](const wchar_t* glyph, std::wstring name, std::wstring meta, std::function<void()> open) {
+    D2D1_RECT_F r{x + 6, ry, x + w - 6, ry + 46};
+    if (open && Hover({r.left, r.top, r.right - 240, r.bottom})) Fill(r, p_.panel2, 8);
+    Text(glyph, {x + 18, ry, x + 44, ry + 46}, fIcon_.Get(), glyph == G_FOLDER ? (light_ ? p_.accent : p_.accentHover) : p_.text3);
+    Text(name, {x + 52, ry, x + w - 420, ry + 46}, fBody_.Get(), p_.text);
+    Text(meta, {x + w - 410, ry, x + w - 190, ry + 46}, fSmall_.Get(), p_.text3, Align::Right);
+    if (open) AddHit({r.left, r.top, r.right - 240, r.bottom}, std::move(open));
+  };
+  if (b.path != "/") {
+    std::string up = b.path.substr(0, b.path.find_last_of('/'));
+    if (up.empty()) up = "/";
+    row(L"\uE74A", L"..", L"Up one level", [b, up] { Remotes::I().Open(b.deviceId, b.folderId, b.folderName, up); });
+    ry += 46;
+  }
+  for (auto& e : b.entries) {
+    std::wstring meta = e.dir ? L"Folder" : FormatBytes(e.size);
+    if (e.modified) meta += L" · " + FormatAgo(e.modified);
+    if (e.dir)
+      row(G_FOLDER, Widen(e.name), meta, [b, e] { Remotes::I().Open(b.deviceId, b.folderId, b.folderName, JoinPath(b.path, e.name)); });
+    else
+      row(L"\uE8A5", Widen(e.name), meta, nullptr);
+    float bxr = x + w - 18;
+    float db = 34;
+    Button({bxr - db, ry + 6, bxr, ry + 40}, L"", Btn::Ghost, [this, e] {
+      std::wstring q = L"Delete \"" + Widen(e.name) + L"\" on the phone?\n\nAndroid deletes it permanently (no recycle bin).";
+      if (MessageBoxW(hwnd_, q.c_str(), L"CloudAx", MB_YESNO | MB_ICONWARNING) == IDYES) Remotes::I().Remove(e);
+    }, G_DELETE, canDelete);
+    if (!e.dir) {
+      float dw = ButtonWidth(L"Download", L"\uE896");
+      Button({bxr - db - 8 - dw, ry + 6, bxr - db - 8, ry + 40}, L"Download", Btn::Normal, [e] { Remotes::I().Download(e); }, L"\uE896",
+             s.can("files.read"));
+    }
+    ry += 46;
+  }
+  y += h + 16;
+  TransfersPanel(x, y, w);
+}
+
+void MainWindow::TransfersPanel(float x, float& y, float w) {
+  std::vector<RTransfer> ts;
+  {
+    std::lock_guard lk(Remotes::I().mu);
+    ts.assign(Remotes::I().transfers.begin(), Remotes::I().transfers.begin() + std::min<size_t>(6, Remotes::I().transfers.size()));
+  }
+  if (ts.empty()) return;
+  Text(L"Transfers", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
+  y += 30;
+  float h = 12 + ts.size() * 58.f;
+  Card({x, y, x + w, y + h});
+  float ty = y + 8;
+  for (auto& t : ts) {
+    Text(t.upload ? L"\uE898" : L"\uE896", {x + 18, ty, x + 40, ty + 28}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover);
+    std::wstring st = t.state == 0 ? FormatBytes(t.done) + L" of " + FormatBytes(t.total)
+                      : t.state == 1 ? (t.upload ? L"Sent · verified by the phone" : L"Saved to Downloads\\CloudAx")
+                      : t.state == 3 ? L"Canceled"
+                                     : L"Failed: " + Widen(t.error);
+    Text(t.name, {x + 48, ty, x + w - 260, ty + 26}, fBold_.Get(), p_.text);
+    Text((t.upload ? L"To " : L"From ") + Widen(t.device) + L" · " + st, {x + 48, ty + 24, x + w - 140, ty + 44}, fSmall_.Get(),
+         t.state == 2 ? p_.bad : p_.text3);
+    if (t.state == 0) {
+      float pw = 160, px = x + w - 18 - 80 - pw;
+      Fill({px, ty + 12, px + pw, ty + 18}, p_.line, 3);
+      Fill({px, ty + 12, px + pw * (t.total ? (float)t.done / t.total : 0.f), ty + 18}, p_.accent, 3);
+      Button({x + w - 18 - 72, ty + 2, x + w - 18, ty + 32}, L"Cancel", Btn::Ghost, [id = t.id] { Remotes::I().Cancel(id); });
+    } else if (t.state == 1 && !t.savedTo.empty()) {
+      Button({x + w - 18 - 72, ty + 2, x + w - 18, ty + 32}, L"Show", Btn::Ghost, [this, p = t.savedTo] {
+        ShellExecuteW(hwnd_, L"open", L"explorer.exe", (L"/select,\"" + p + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+      });
+    }
+    ty += 58;
+  }
+  y += h + 10;
+}
+
+void MainWindow::PairRemote(std::string host, int port, std::string fingerprint, std::string name) {
+  if (host.empty()) {
+    auto a = InputBox(hwnd_, L"Pair a phone", L"Enter the phone's address, shown in CloudAx on the phone under Share (for example 192.168.1.23:47102).");
+    if (!a || a->empty()) return;
+    std::string s = Narrow(*a);
+    if (s.rfind("https://", 0) == 0) s = s.substr(8);
+    while (!s.empty() && (s.back() == '/' || s.back() == ' ')) s.pop_back();
+    size_t c = s.rfind(':');
+    if (c != std::string::npos && s.find(':') == c) {
+      host = s.substr(0, c);
+      port = atoi(s.c_str() + c + 1);
+    } else {
+      host = s;
+      port = 47102;
+    }
+  }
+  HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+  std::string seenName, seen, err;
+  bool ok = Remotes::I().Probe(host, port, seenName, seen, err);
+  SetCursor(old);
+  if (!ok) {
+    MessageBoxW(hwnd_, (L"Couldn't reach the phone:\n\n" + Widen(err)).c_str(), L"CloudAx", MB_ICONWARNING);
+    return;
+  }
+  if (!fingerprint.empty() && seen != fingerprint) {
+    MessageBoxW(hwnd_, L"The device at that address presented a different key than it announced. Not pairing.", L"CloudAx", MB_ICONERROR);
+    return;
+  }
+  if (name.empty()) name = seenName;
+  std::wstring prompt = L"Phone: " + Widen(name) + L"\nKey: " + Widen(seen) +
+                        L"\n\nCheck this key matches the phone (Share tab), then enter the pairing code shown there.";
+  auto code = InputBox(hwnd_, L"Pair with " + Widen(name), prompt);
+  if (!code || code->empty()) return;
+  old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+  ok = Remotes::I().Pair(host, port, seen, Narrow(*code), err);
+  SetCursor(old);
+  if (!ok) MessageBoxW(hwnd_, (L"Pairing failed:\n\n" + Widen(err)).c_str(), L"CloudAx", MB_ICONWARNING);
+  InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 // ====================================================================== actions
@@ -1009,6 +1313,41 @@ void MainWindow::ToggleLan() {
   if (on && !ok) {
     std::wstring m = L"CloudAx could not start local network access:\n\n" + Widen(app.lanError);
     MessageBoxW(hwnd_, m.c_str(), L"CloudAx", MB_ICONWARNING);
+  }
+  RefreshFirewall();
+  if (on && ok && fw_.blocked()) FixFirewall();
+  InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::RefreshFirewall() {
+  if (IsPackaged()) {
+    fw_ = {};  // MSIX: the package's network capabilities handle the firewall
+    return;
+  }
+  fw_ = fw::Check();
+}
+
+void MainWindow::FixFirewall() {
+  RefreshFirewall();
+  if (!fw_.blocked()) return;
+  std::wstring msg = L"Windows Firewall is blocking phones and other devices from reaching CloudAx.";
+  bool makePrivate = !fw_.publicNetworks.empty();
+  if (makePrivate) {
+    msg += L"\n\nYour network ";
+    for (size_t i = 0; i < fw_.publicNetworks.size(); ++i) msg += (i ? L", \"" : L"\"") + fw_.publicNetworks[i] + L"\"";
+    msg += L" is set to Public. CloudAx will set it to Private. Only do this on your own home or office network.";
+  }
+  msg += L"\n\nCloudAx will be allowed on Private networks only (TCP 47102, UDP 47101). Windows will ask for administrator permission.\n\nContinue?";
+  if (MessageBoxW(hwnd_, msg.c_str(), L"Allow phones to connect", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+  std::wstring err;
+  bool ok = fw::FixElevated(hwnd_, makePrivate, err);
+  RefreshFirewall();
+  if (ok && !fw_.blocked()) {
+    App::I().Log(0, L"Windows Firewall now allows CloudAx on private networks");
+  } else {
+    if (err.empty()) err = L"The firewall still blocks CloudAx.";
+    App::I().Log(2, L"Firewall fix failed: " + err);
+    MessageBoxW(hwnd_, err.c_str(), L"CloudAx", MB_ICONWARNING);
   }
   InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -1191,9 +1530,12 @@ LRESULT MainWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       SetBkColor(dc, Ref(p_.bg));
       return (LRESULT)editBrush_;
     }
-    case WM_TIMER:
-      if (page_ == 0 || page_ == 2 || page_ == 3 || page_ == 4) InvalidateRect(hwnd_, nullptr, FALSE);
+    case WM_TIMER: {
+      static int ticks = 0;
+      if ((page_ == 2 || page_ == 6) && ++ticks % 5 == 0) RefreshFirewall();
+      if (page_ == 0 || page_ == 2 || page_ == 3 || page_ == 4 || page_ == 6 || page_ == 7) InvalidateRect(hwnd_, nullptr, FALSE);
       return 0;
+    }
     case WM_APP_QUIT: Quit(); return 0;
     case WM_APP_SHOW: ShowFromTray(); return 0;
     case WM_QUERYENDSESSION: return TRUE;

@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "../core/App.h"
+#include "../core/Util.h"
 
 namespace cx {
 
@@ -103,6 +104,117 @@ TlsCredentials::~TlsCredentials() {
 }
 
 // ---------------------------------------------------------------- TLS connection
+
+// ---------------------------------------------------------------- client side
+
+static CredHandle* ClientCredentials() {
+  static CredHandle cred{};
+  static bool ok = [] {
+    SCH_CREDENTIALS sc{};
+    sc.dwVersion = SCH_CREDENTIALS_VERSION;
+    // We validate the peer ourselves (key pinning), never against certificate authorities.
+    sc.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+    TLS_PARAMETERS tp{};
+    tp.grbitDisabledProtocols = (DWORD)~SP_PROT_TLS1_2_CLIENT;  // TLS 1.2 only
+    sc.cTlsParameters = 1;
+    sc.pTlsParameters = &tp;
+    TimeStamp ts;
+    return AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr, &sc, nullptr, nullptr, &cred,
+                                     &ts) == SEC_E_OK;
+  }();
+  return ok ? &cred : nullptr;
+}
+
+static std::string KeyFingerprint(PCCERT_CONTEXT cert) {
+  BYTE* der = nullptr;
+  DWORD len = 0;
+  if (!CryptEncodeObjectEx(X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO, &cert->pCertInfo->SubjectPublicKeyInfo, CRYPT_ENCODE_ALLOC_FLAG, nullptr,
+                           &der, &len))
+    return {};
+  std::string hex = HexEncode(Sha256(std::string_view((const char*)der, len)).substr(0, 16), true);
+  LocalFree(der);
+  std::string fp;
+  for (size_t i = 0; i < hex.size(); i += 4) fp += (i ? "-" : "") + hex.substr(i, 4);
+  return fp;
+}
+
+bool TlsConn::HandshakeClient(const std::wstring& host, const std::string& pin, std::string& seen, std::string& error) {
+  cred_ = ClientCredentials();
+  if (!cred_) {
+    error = "TLS is not available";
+    return false;
+  }
+  const ULONG req = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
+                    ISC_REQ_EXTENDED_ERROR | ISC_REQ_MANUAL_CRED_VALIDATION;
+  std::string in;
+  char tmp[16384];
+  bool first = true, needRead = false;
+  for (int rounds = 0; rounds < 64; ++rounds) {
+    if (needRead) {
+      int n = recv(s_, tmp, sizeof tmp, 0);
+      if (n <= 0) {
+        error = "The device closed the connection during the TLS handshake";
+        return false;
+      }
+      in.append(tmp, n);
+    }
+    SecBuffer inb[2] = {{(ULONG)in.size(), SECBUFFER_TOKEN, in.data()}, {0, SECBUFFER_EMPTY, nullptr}};
+    SecBufferDesc inDesc{SECBUFFER_VERSION, 2, inb};
+    SecBuffer outb[1] = {{0, SECBUFFER_TOKEN, nullptr}};
+    SecBufferDesc outDesc{SECBUFFER_VERSION, 1, outb};
+    ULONG attrs = 0;
+    SECURITY_STATUS st = InitializeSecurityContextW(cred_, first ? nullptr : &ctx_, const_cast<SEC_WCHAR*>(host.c_str()), req, 0, 0,
+                                                    first ? nullptr : &inDesc, 0, first ? &ctx_ : nullptr, &outDesc, &attrs, nullptr);
+    if (first) hasCtx_ = st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED;
+    first = false;
+    if (st == SEC_E_INCOMPLETE_MESSAGE) {
+      needRead = true;
+      continue;
+    }
+    if (outb[0].cbBuffer && outb[0].pvBuffer) {
+      bool sent = RawSend((const char*)outb[0].pvBuffer, outb[0].cbBuffer);
+      FreeContextBuffer(outb[0].pvBuffer);
+      if (!sent) {
+        error = "Connection lost during the TLS handshake";
+        return false;
+      }
+    }
+    if (st == SEC_I_INCOMPLETE_CREDENTIALS) continue;  // server asked for a client certificate; we have none
+    if (st != SEC_E_OK && st != SEC_I_CONTINUE_NEEDED) {
+      char b[64];
+      snprintf(b, sizeof b, "TLS handshake failed (0x%08lx)", (unsigned long)st);
+      error = b;
+      return false;
+    }
+    if (inb[1].BufferType == SECBUFFER_EXTRA && inb[1].cbBuffer) {
+      in.erase(0, in.size() - inb[1].cbBuffer);
+      needRead = false;
+    } else {
+      in.clear();
+      needRead = true;
+    }
+    if (st == SEC_E_OK) {
+      enc_ = in;
+      break;
+    }
+  }
+  if (QueryContextAttributesW(&ctx_, SECPKG_ATTR_STREAM_SIZES, &sizes_) != SEC_E_OK) {
+    error = "TLS handshake did not complete";
+    return false;
+  }
+  PCCERT_CONTEXT cert = nullptr;
+  if (QueryContextAttributesW(&ctx_, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &cert) != SEC_E_OK || !cert) {
+    error = "The device sent no certificate";
+    return false;
+  }
+  seen = KeyFingerprint(cert);
+  CertFreeCertificateContext(cert);
+  if (!pin.empty() && !ConstantTimeEquals(seen, pin)) {
+    error = "This device's key doesn't match the one you paired with. It may not be your phone.";
+    return false;
+  }
+  return true;
+}
 
 TlsConn::~TlsConn() {
   if (hasCtx_) DeleteSecurityContext(&ctx_);

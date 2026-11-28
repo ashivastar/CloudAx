@@ -35,6 +35,12 @@ std::wstring FormatDuration(int64_t ms);
 
 bool ConstantTimeEquals(std::string_view a, std::string_view b);
 
+/** Encrypts for the current Windows user (DPAPI); base64 out. */
+std::string Protect(std::string_view plain);
+/** Reverses Protect(); empty string on failure. */
+std::string Unprotect(std::string_view b64);
+std::string Base64Decode(std::string_view b64);
+
 /** Incremental SHA-256 (Windows CNG). */
 class Sha256Stream {
  public:

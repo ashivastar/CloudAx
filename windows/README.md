@@ -74,10 +74,20 @@ packaging/  MSIX manifest, Store assets, make-msix.ps1
 
 Data lives in `%LOCALAPPDATA%\CloudAx\` (`config.json`, `cloudax.log`). Tokens, keys and pairing codes are never logged.
 
+## Opening folders on a phone (Phones & devices)
+
+The **Phones & devices** page makes this PC a client of a phone running CloudAx with **Share** on:
+pair with the code the phone shows (the PC shows the phone's key first), then open its shared folders to download,
+upload (SHA-256 checked by the phone), create folders and delete. Downloads go to `Downloads\CloudAx`.
+Connections use TLS 1.2 via Schannel with the phone's key **pinned before the token is sent**; tokens for phones are
+stored DPAPI-encrypted in `config.json`.
+
 ## Phones and other devices (LAN)
 
 Settings → **Allow phones and devices on this network** starts an HTTPS listener on port 47102 (all networks by default).
 Its TLS certificate is made with this PC's device key (CNG, non-exportable), so paired phones pin the same fingerprint
 shown on the Overview page. Only apps paired with a code can use it; browsers are refused there.
-Windows Firewall asks once: allow on **Private networks**. Developer option in `config.json`: `"lanBind": "127.0.0.1"` keeps
+If Windows Firewall would block phones (network set to Public, or no rule for CloudAx), Settings and Pairing show a
+warning with **Fix**: after a UAC prompt, CloudAx adds inbound rules for TCP 47102 / UDP 47101 on **Private** networks only
+and, if you confirm, marks the current network Private. Developer option in `config.json`: `"lanBind": "127.0.0.1"` keeps
 the listener on loopback (useful with the Android emulator, which reaches the PC at `10.0.2.2`).

@@ -4,6 +4,8 @@
 #include <shellapi.h>
 
 #include "core/App.h"
+#include "core/Firewall.h"
+#include "core/Remotes.h"
 #include "core/Util.h"
 #include "net/Api.h"
 #include "net/Discovery.h"
@@ -13,6 +15,14 @@
 using namespace cx;
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
+  // Elevated helper started by "Fix firewall" (UAC). Runs before the single-instance check.
+  if (cmdLine && wcsstr(cmdLine, L"--fix-firewall")) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    int rc = fw::FixMain(wcsstr(cmdLine, L"--private") != nullptr);
+    CoUninitialize();
+    return rc;
+  }
+
   // One CloudAx per user session: a second launch just brings the first window forward.
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\Axaption.CloudAx.Windows");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -103,6 +113,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
 
   Discovery discovery;
   discovery.Start();
+  Remotes::I().Start();
 
   bool background = cmdLine && wcsstr(cmdLine, L"--background");
   MainWindow window;
@@ -118,6 +129,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   }
 
   app.Log(0, L"CloudAx stopped");
+  Remotes::I().Stop();
   discovery.Stop();
   lan.Stop();
   server.Stop();

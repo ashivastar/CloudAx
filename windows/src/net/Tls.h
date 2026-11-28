@@ -46,12 +46,18 @@ class TlsCredentials {
   bool ok_ = false;
 };
 
-/** TLS 1.2 server connection using Windows Schannel. */
+/** TLS 1.2 connection using Windows Schannel: server side (LAN listener) or client side (to a paired phone). */
 class TlsConn : public Conn {
  public:
   TlsConn(SOCKET s, CredHandle* cred) : Conn(s), cred_(cred) {}
   ~TlsConn() override;
-  bool Handshake();
+  bool Handshake();  // server side
+  /**
+   * Client side. After the handshake the peer's certificate key is checked
+   * against `pin` (CloudAx fingerprint) BEFORE any application data is sent.
+   * If pin is empty, any key is accepted; `seen` receives the key either way.
+   */
+  bool HandshakeClient(const std::wstring& host, const std::string& pin, std::string& seen, std::string& error);
   int Recv(char* buf, int cap) override;
   bool Send(const char* data, size_t len) override;
   bool secure() const override { return true; }

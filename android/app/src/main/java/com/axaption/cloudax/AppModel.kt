@@ -2,7 +2,9 @@ package com.axaption.cloudax
 
 import android.app.Application
 import android.content.ContentValues
+import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
@@ -20,6 +22,10 @@ import com.axaption.cloudax.core.SecureStore
 import com.axaption.cloudax.net.Agent
 import com.axaption.cloudax.net.AgentError
 import com.axaption.cloudax.net.Discovery
+import com.axaption.cloudax.share.PhoneServer
+import com.axaption.cloudax.share.SafFs
+import com.axaption.cloudax.share.ShareStore
+import com.axaption.cloudax.share.SharedDir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -79,7 +85,19 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     var links by mutableStateOf(store.loadLinks())
         private set
     val status = mutableStateMapOf<String, DeviceStatus>()
-    val discovery = Discovery(app) { phoneName }
+    // ---- sharing this phone's folders
+    val share = ShareStore(app)
+    private val safFs = SafFs(app)
+    private val _shareLog = MutableStateFlow<List<String>>(emptyList())
+    val shareLog: StateFlow<List<String>> = _shareLog
+    private val server = PhoneServer(app, share, safFs, { phoneName }) { msg ->
+        val t = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())
+        _shareLog.update { (listOf("$t  $msg") + it).take(50) }
+    }
+    fun phoneIp(): String? = server.localIp()
+    private var visible = false
+
+    val discovery = Discovery(app, { phoneName }, { server.port })
 
     private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: StateFlow<List<Transfer>> = _transfers
@@ -91,6 +109,8 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Network activity only while the app is visible (battery; Android background limits). */
     fun onForeground(visible: Boolean) {
+        this.visible = visible
+        applySharing()
         if (visible) {
             discovery.start(viewModelScope)
             if (pollJob?.isActive != true) {
@@ -108,6 +128,54 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun agent(l: Link) = Agent(l.host, l.port, l.fingerprint, l.token)
+
+    // ------------------------------------------------------------ sharing
+
+    /** The phone's HTTPS server runs only while sharing is on AND the app is on screen. */
+    private fun applySharing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (share.current.enabled && visible) {
+                val r = server.start()
+                share.update(persist = false) { it.copy(serverPort = r.getOrDefault(0), serverError = r.exceptionOrNull()?.message) }
+            } else {
+                server.stop()
+                share.update(persist = false) { it.copy(serverPort = 0, serverError = null) }
+            }
+        }
+    }
+
+    fun setSharing(on: Boolean) {
+        share.update { it.copy(enabled = on) }
+        applySharing()
+    }
+
+    fun addSharedDir(uri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { app.contentResolver.takePersistableUriPermission(uri, flags) }
+        val docId = DocumentsContract.getTreeDocumentId(uri)
+        val name = docId.substringAfterLast(':').substringAfterLast('/').ifBlank { if (docId.endsWith(":")) "Phone storage" else "Folder" }
+        if (share.current.dirs.any { it.uri == uri.toString() }) return
+        val id = "f-" + java.util.UUID.randomUUID().toString().take(8)
+        share.update { it.copy(dirs = it.dirs + SharedDir(id, name, uri.toString(), readOnly = false)) }
+    }
+
+    fun removeSharedDir(id: String) {
+        val d = share.current.dirs.find { it.id == id } ?: return
+        runCatching {
+            app.contentResolver.releasePersistableUriPermission(Uri.parse(d.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        share.update { s -> s.copy(dirs = s.dirs.filter { it.id != id }) }
+    }
+
+    fun toggleReadOnly(id: String) = share.update { s -> s.copy(dirs = s.dirs.map { if (it.id == id) it.copy(readOnly = !it.readOnly) else it }) }
+    fun newPairingCode() = share.newCode()
+    fun cancelPairingCode() = share.cancelCode()
+
+    fun setClientPermission(id: String, perm: String, on: Boolean) = share.update { s ->
+        s.copy(clients = s.clients.map { if (it.id == id) it.copy(permissions = if (on) it.permissions + perm else it.permissions - perm) else it })
+    }
+
+    fun revokeClient(id: String) = share.update { s -> s.copy(clients = s.clients.filter { it.id != id }) }
 
     suspend fun refreshAll() = coroutineScope { links.forEach { launch { refresh(it) } } }
 

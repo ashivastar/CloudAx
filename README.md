@@ -51,10 +51,14 @@ cd web; npm install; npm run dev
 - Real file listing, download (byte-exact, resumable), upload (SHA-256 verified by the device), new folder, rename, move, delete to Recycle Bin.
 - Security checks: bad Host / Origin rejected, unpaired requests rejected, permissions enforced on the device, path traversal and Windows reserved names refused.
 - Android phone ↔ Windows PC: pairing, browse, download, upload, new folder and delete over HTTPS pinned to the PC's key
-  (tested on the Android 17 emulator against this PC). Rename on the phone is built but not yet tested; Wi-Fi discovery
-  needs a real phone (the emulator can't receive LAN multicast).
+  (tested on the Android 17 emulator and on a real phone over home Wi-Fi).
+- Windows PC → Android phone (phone shares folders): pairing with a code shown on the phone, browse, download, upload,
+  new folder, delete — HTTPS pinned to the phone's Keystore key (tested on the Android 17 emulator).
+- Windows Firewall check with a one-click, UAC-approved fix (rules for Private networks only). The warning was tested;
+  the Fix button's UAC flow itself was exercised by hand earlier with the same rules, not through the button.
+- Rename from the phone and from the PC is built but not yet tested.
 
 **Not yet**
 - Connections from outside the home network: needs the coordination server (connect.axaption.com) and NAT traversal.
-- ChromeOS app, folder sync, the phone sharing its own folders, WireGuard networking.
+- ChromeOS app, folder sync, background sharing/transfers on Android, WireGuard networking.
 - Accounts / sign-in on connect.axaption.com.

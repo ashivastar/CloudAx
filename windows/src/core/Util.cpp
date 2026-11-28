@@ -3,6 +3,7 @@
 
 #include <appmodel.h>
 #include <bcrypt.h>
+#include <dpapi.h>
 #include <shlobj.h>
 
 #include <chrono>
@@ -172,6 +173,48 @@ bool ConstantTimeEquals(std::string_view a, std::string_view b) {
   unsigned char d = 0;
   for (size_t i = 0; i < a.size(); ++i) d |= (unsigned char)(a[i] ^ b[i]);
   return d == 0;
+}
+
+std::string Base64Decode(std::string_view in) {
+  auto val = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+' || c == '-') return 62;
+    if (c == '/' || c == '_') return 63;
+    return -1;
+  };
+  std::string out;
+  uint32_t acc = 0;
+  int bits = 0;
+  for (char c : in) {
+    int v = val(c);
+    if (v < 0) continue;
+    acc = (acc << 6) | (uint32_t)v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out += (char)((acc >> bits) & 0xFF);
+    }
+  }
+  return out;
+}
+
+std::string Protect(std::string_view plain) {
+  DATA_BLOB in{(DWORD)plain.size(), (BYTE*)plain.data()}, out{};
+  if (!CryptProtectData(&in, L"CloudAx", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
+  std::string r = Base64(std::string_view((const char*)out.pbData, out.cbData));
+  LocalFree(out.pbData);
+  return r;
+}
+
+std::string Unprotect(std::string_view b64) {
+  std::string raw = Base64Decode(b64);
+  DATA_BLOB in{(DWORD)raw.size(), (BYTE*)raw.data()}, out{};
+  if (raw.empty() || !CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
+  std::string r((const char*)out.pbData, out.cbData);
+  LocalFree(out.pbData);
+  return r;
 }
 
 Sha256Stream::Sha256Stream() {

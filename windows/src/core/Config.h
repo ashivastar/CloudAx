@@ -26,6 +26,18 @@ struct Client {
   bool can(const std::string& p) const;
 };
 
+/** Another device (e.g. a phone) whose shared folders this PC can open. */
+struct RemoteLink {
+  std::string deviceId;
+  std::string name;
+  std::string platform;
+  std::string host;
+  int port = 0;
+  std::string fingerprint;  // pinned TLS key
+  std::string token;        // in memory only; stored DPAPI-encrypted
+  int64_t pairedAt = 0;
+};
+
 struct Config {
   std::string deviceName;
   int port = 47100;
@@ -39,6 +51,7 @@ struct Config {
   std::string webPanelUrl = "http://localhost:3000";
   std::vector<SharedFolder> folders;
   std::vector<Client> clients;
+  std::vector<RemoteLink> remotes;
 
   bool Load();
   bool Save() const;

@@ -115,7 +115,14 @@ Guards on every request:
 
 Errors: `{ "error": "<human readable>" }` with 400/401/403/404/409/413/422/423/507.
 
-## 7. LAN discovery (implemented in the Windows app)
+### 6.1 Android agent
+
+The Android app serves the same routes on `https://<phone-ip>:47102` while **Share** is on and the app is open.
+Its certificate is the Android Keystore identity key's own certificate, so the pinned fingerprint is the phone's.
+Differences: `fs/move` returns 501; `fs/delete` is permanent (no recycle bin); folders are picked through the
+Storage Access Framework and their `path` is a display label.
+
+## 7. LAN discovery (implemented in the Windows and Android apps)
 
 UDP multicast group `239.255.67.88`, port `47101`, TTL 1. Every 5 s each device sends:
 

@@ -55,6 +55,19 @@ bool Config::Load() {
     for (auto& p : c["permissions"].items()) k.permissions.push_back(p.asString());
     if (!k.id.empty() && k.tokenHash.size() == 64) clients.push_back(k);
   }
+  remotes.clear();
+  for (auto& r : j["remotes"].items()) {
+    RemoteLink l;
+    l.deviceId = r.str("deviceId");
+    l.name = r.str("name");
+    l.platform = r.str("platform");
+    l.host = r.str("host");
+    l.port = (int)r["port"].asInt();
+    l.fingerprint = r.str("fingerprint");
+    l.token = Unprotect(r.str("tokenEnc"));
+    l.pairedAt = r["pairedAt"].asInt();
+    if (!l.deviceId.empty() && !l.token.empty()) remotes.push_back(l);
+  }
   return true;
 }
 
@@ -88,6 +101,17 @@ bool Config::Save() const {
                           {"lastSeen", c.lastSeen}}));
   }
   j.set("clients", cs);
+  Json rs = Json::Array();
+  for (auto& r : remotes)
+    rs.push(Json::Object({{"deviceId", r.deviceId},
+                          {"name", r.name},
+                          {"platform", r.platform},
+                          {"host", r.host},
+                          {"port", r.port},
+                          {"fingerprint", r.fingerprint},
+                          {"tokenEnc", Protect(r.token)},
+                          {"pairedAt", r.pairedAt}}));
+  j.set("remotes", rs);
 
   // Write to a temp file, then atomically replace.
   std::wstring path = FilePath(), tmp = path + L".tmp";

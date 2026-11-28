@@ -31,7 +31,7 @@ data class Peer(
  * Listens for CloudAx devices and announces this phone every 5 seconds.
  * Runs only while the app is in the foreground.
  */
-class Discovery(private val context: Context, private val deviceName: () -> String) {
+class Discovery(private val context: Context, private val deviceName: () -> String, private val tlsPort: () -> Int = { 0 }) {
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers
     private var job: Job? = null
@@ -56,7 +56,7 @@ class Discovery(private val context: Context, private val deviceName: () -> Stri
                             val msg = JSONObject()
                                 .put("cloudax", 1).put("id", Identity.deviceId).put("name", deviceName())
                                 .put("platform", "android").put("appVersion", "0.1.0")
-                                .put("fingerprint", Identity.fingerprint).put("port", 0).put("tlsPort", 0)
+                                .put("fingerprint", Identity.fingerprint).put("port", 0).put("tlsPort", tlsPort())
                                 .toString().toByteArray()
                             runCatching { s.send(DatagramPacket(msg, msg.size, group, PORT)) }
                             _peers.value = _peers.value.filter { now - it.lastSeen < 20_000 }

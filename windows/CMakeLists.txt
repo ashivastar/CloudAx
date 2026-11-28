@@ -12,15 +12,19 @@ add_executable(CloudAx WIN32
   src/core/App.cpp
   src/core/Config.cpp
   src/core/FileService.cpp
+  src/core/Firewall.cpp
   src/core/Identity.cpp
   src/core/Json.cpp
+  src/core/Remotes.cpp
   src/core/SysInfo.cpp
   src/core/Util.cpp
   src/net/Api.cpp
   src/net/Discovery.cpp
   src/net/HttpServer.cpp
+  src/net/Remote.cpp
   src/net/Tls.cpp
   src/ui/MainWindow.cpp
+  src/ui/InputBox.cpp
   res/app.rc
   res/app.manifest
 )
@@ -31,7 +35,7 @@ target_link_options(CloudAx PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
 set_property(TARGET CloudAx PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 
 target_link_libraries(CloudAx PRIVATE
-  d2d1 dwrite dwmapi ws2_32 iphlpapi ncrypt bcrypt crypt32 secur32 shell32 ole32 shlwapi user32 gdi32 advapi32)
+  d2d1 dwrite dwmapi ws2_32 iphlpapi ncrypt bcrypt crypt32 secur32 oleaut32 shell32 ole32 shlwapi user32 gdi32 advapi32)
 
 # ---------------------------------------------------------------- installer
 # CloudAx-Setup-<version>.exe: a per-user installer with CloudAx.exe embedded as a resource.

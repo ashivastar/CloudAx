@@ -89,16 +89,16 @@ import kotlinx.coroutines.launch
 // ================================================================ shared bits
 
 @Composable
-private fun Ic(id: Int, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant, size: Int = 22) =
+internal fun Ic(id: Int, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant, size: Int = 22) =
     Icon(painterResource(id), contentDescription = null, tint = tint, modifier = Modifier.size(size.dp))
 
 @Composable
-private fun Section(title: String) =
+internal fun Section(title: String) =
     Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
 
 @Composable
-private fun Panel(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+internal fun Panel(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
     val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     val shape = RoundedCornerShape(16.dp)
     if (onClick != null) Card(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, colors = colors) { Box(Modifier.padding(16.dp)) { content() } }
@@ -106,10 +106,10 @@ private fun Panel(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, 
 }
 
 @Composable
-private fun Dot(color: Color) = Box(Modifier.size(9.dp).background(color, CircleShape))
+internal fun Dot(color: Color) = Box(Modifier.size(9.dp).background(color, CircleShape))
 
 @Composable
-private fun Note(text: String, color: Color = MaterialTheme.colorScheme.primary) {
+internal fun Note(text: String, color: Color = MaterialTheme.colorScheme.primary) {
     Row(
         Modifier.fillMaxWidth().background(color.copy(alpha = 0.12f), RoundedCornerShape(12.dp)).padding(12.dp),
         verticalAlignment = Alignment.Top,
@@ -121,19 +121,19 @@ private fun Note(text: String, color: Color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable
-private fun Fingerprint(fp: String) = Text(
+internal fun Fingerprint(fp: String) = Text(
     fp, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium,
     modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(12.dp),
 )
 
-private fun ago(ts: Long): String =
+internal fun ago(ts: Long): String =
     if (ts <= 0) "never" else DateUtils.getRelativeTimeSpanString(ts, System.currentTimeMillis(), DateUtils.SECOND_IN_MILLIS).toString()
 
 @Composable
-private fun bytes(n: Long): String = Formatter.formatShortFileSize(LocalContext.current, n)
+internal fun bytes(n: Long): String = Formatter.formatShortFileSize(LocalContext.current, n)
 
 @Composable
-private fun TopBar(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
+internal fun TopBar(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
     TopAppBar(
         title = {
             Column {
@@ -159,7 +159,7 @@ private fun TextPrompt(title: String, initial: String, confirm: String, onDismis
 }
 
 @Composable
-private fun Confirm(title: String, text: String, confirm: String, onDismiss: () -> Unit, onOk: () -> Unit) = AlertDialog(
+internal fun Confirm(title: String, text: String, confirm: String, onDismiss: () -> Unit, onOk: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(title) },
     text = { Text(text) },
@@ -458,7 +458,7 @@ fun DeviceScreen(model: AppModel, nav: Nav, id: String) {
 }
 
 @Composable
-private fun KV(k: String, v: String) = Row {
+internal fun KV(k: String, v: String) = Row {
     Text(k, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(120.dp))
     Text(v, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
 }
