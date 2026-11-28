@@ -25,9 +25,25 @@ Not yet: internet connections (needs the coordination server), WireGuard tunnel,
 Needs Visual Studio 2022/2026 (or Build Tools) with **Desktop development with C++**.
 
 ```powershell
-.\build.ps1            # -> build\Release\CloudAx.exe
-.\build.ps1 -Debug     # -> build\Debug\CloudAx.exe
+.\build.ps1            # -> build\Release\CloudAx.exe and build\Release\CloudAx-Setup-0.1.0.exe
+.\build.ps1 -Debug     # -> build\Debug\...
 ```
+
+## Installer (CloudAx-Setup-0.1.0.exe)
+
+A ~780 KB per-user installer written in C++ (`installer/Setup.cpp`) with `CloudAx.exe` embedded. No admin rights.
+
+| | |
+|---|---|
+| Installs to | `%LOCALAPPDATA%\Programs\CloudAx\` (`CloudAx.exe`, `Uninstall CloudAx.exe`) |
+| Shortcuts | Start menu; desktop (optional checkbox) |
+| Settings > Apps | Registered under HKCU with name, version, publisher, icon, size, uninstall command |
+| Update | Run a newer Setup: it closes the running app, replaces it, keeps settings and pairings |
+| Uninstall | Settings > Apps > CloudAx, or `"Uninstall CloudAx.exe" /uninstall`. Optional checkbox also deletes settings, pairings and the device key. Shared folders are never touched. |
+| Silent | `CloudAx-Setup-0.1.0.exe /quiet`, `"Uninstall CloudAx.exe" /uninstall /quiet` |
+
+The installer is not code-signed yet, so Windows SmartScreen shows "Windows protected your PC" the first time
+(More info → Run anyway). A code-signing certificate, or publishing through the Microsoft Store, removes that.
 
 ## Microsoft Store package
 

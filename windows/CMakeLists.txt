@@ -31,3 +31,23 @@ set_property(TARGET CloudAx PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 
 target_link_libraries(CloudAx PRIVATE
   d2d1 dwrite dwmapi ws2_32 iphlpapi ncrypt bcrypt shell32 ole32 shlwapi user32 gdi32 advapi32)
+
+# ---------------------------------------------------------------- installer
+# CloudAx-Setup-<version>.exe: a per-user installer with CloudAx.exe embedded as a resource.
+set(CLOUDAX_APP_EXE "${CMAKE_BINARY_DIR}/CloudAx.exe")
+set(CLOUDAX_ICON "${CMAKE_SOURCE_DIR}/res/cloudax.ico")
+configure_file(installer/setup.rc.in "${CMAKE_BINARY_DIR}/setup.rc" @ONLY)
+set_source_files_properties("${CMAKE_BINARY_DIR}/setup.rc" PROPERTIES OBJECT_DEPENDS "${CLOUDAX_APP_EXE};${CLOUDAX_ICON}")
+
+add_executable(CloudAxSetup WIN32
+  installer/Setup.cpp
+  "${CMAKE_BINARY_DIR}/setup.rc"
+  installer/setup.manifest
+)
+add_dependencies(CloudAxSetup CloudAx)
+set_target_properties(CloudAxSetup PROPERTIES OUTPUT_NAME "CloudAx-Setup-${PROJECT_VERSION}")
+target_include_directories(CloudAxSetup PRIVATE installer)
+target_compile_definitions(CloudAxSetup PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_compile_options(CloudAxSetup PRIVATE /W4 /permissive- /utf-8 /EHsc /wd4100)
+set_property(TARGET CloudAxSetup PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+target_link_libraries(CloudAxSetup PRIVATE comctl32 ncrypt shell32 ole32 advapi32 user32)

@@ -26,3 +26,5 @@ cmake --build $build | Out-Host
 if ($LASTEXITCODE) { throw "Build failed" }
 $exe = Join-Path $build "CloudAx.exe"
 Write-Host "Built $exe ($([math]::Round((Get-Item $exe).Length / 1KB)) KB)"
+$setup = Get-ChildItem $build -Filter "CloudAx-Setup-*.exe" | Select-Object -First 1
+if ($setup) { Write-Host "Built $($setup.FullName) ($([math]::Round($setup.Length / 1KB)) KB)" }

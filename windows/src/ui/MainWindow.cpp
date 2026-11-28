@@ -1131,6 +1131,14 @@ LRESULT MainWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
       if (page_ == 0 || page_ == 2 || page_ == 3 || page_ == 4) InvalidateRect(hwnd_, nullptr, FALSE);
       return 0;
+    case WM_APP_QUIT: Quit(); return 0;
+    case WM_QUERYENDSESSION: return TRUE;
+    case WM_ENDSESSION:
+      if (wp) {
+        std::lock_guard lk(App::I().mu);
+        App::I().SaveLocked();
+      }
+      return 0;
     case WM_APP_REFRESH:
       App::I().refreshPending = false;
       InvalidateRect(hwnd_, nullptr, FALSE);
