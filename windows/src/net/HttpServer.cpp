@@ -217,7 +217,10 @@ void HttpServer::Serve(SOCKET s, std::string peer) {
   // --- write response
   std::string out = "HTTP/1.1 " + std::to_string(res.status) + " " + StatusText(res.status) + "\r\n";
   for (auto& [k, v] : res.headers) out += k + ": " + v + "\r\n";
-  out += "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n";
+  bool hasCache = false;
+  for (auto& [k, v] : res.headers) hasCache = hasCache || k == "Cache-Control";
+  if (!hasCache) out += "Cache-Control: no-store\r\n";
+  out += "X-Content-Type-Options: nosniff\r\nConnection: close\r\n";
   if (res.status != 204) out += "Content-Type: " + res.contentType + "\r\n";
 
   if (res.isFile) {

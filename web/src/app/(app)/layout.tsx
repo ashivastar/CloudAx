@@ -41,7 +41,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
         <nav className="nav" aria-label="Main">
           {NAV.map((n) => (
-            <Link key={n.href} href={n.href} className={pathname.startsWith(n.href) ? "active" : ""}>
+            <Link key={n.href} href={n.href} className={pathname.startsWith(n.href) || (n.href === "/devices" && pathname.startsWith("/device")) ? "active" : ""}>
               <Icon name={n.icon} size={18} />
               <span>{n.label}</span>
               {n.href === "/transfers" && active > 0 && <span className="count">{active}</span>}

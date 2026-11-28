@@ -6,6 +6,7 @@
 #include "../core/App.h"
 #include "../core/FileService.h"
 #include "../core/Util.h"
+#include "WebPanel.h"
 
 namespace cx {
 
@@ -344,17 +345,19 @@ void HandleApi(HttpRequest& req, HttpResponse& res) {
     port = App::I().cfg.port;
   }
   std::string origin = req.header("origin");
+  std::string host = req.header("host");
   if (req.secure) {
-    // LAN listener: only native CloudAx apps, which pin this device's key. Browsers can't use it.
-    std::string host = req.header("host");
+    // LAN listener (TLS): addressed by IP. A DNS-rebinding page can't get here because the TLS
+    // certificate would not match its host name.
     if (host.empty() || host.size() > 64 || host.find_first_not_of("0123456789abcdefABCDEF.:[]-") != std::string::npos)
       return res.SetError(400, "Bad host");
-    if (!origin.empty()) return res.SetError(403, "Browsers must use the loopback agent");
-  } else if (!HostAllowed(req.header("host"), port)) {
+  } else if (!HostAllowed(host, port)) {
     return res.SetError(403, "Bad host");
   }
 
-  if (!req.secure && !origin.empty()) {
+  // The web panel served by this device is same-origin; other browser origins need the allow-list (CORS).
+  bool sameOrigin = origin == std::string(req.secure ? "https://" : "http://") + host;
+  if (!origin.empty() && !sameOrigin) {
     if (!OriginAllowed(origin)) return res.SetError(403, "Origin not allowed");
     res.headers.push_back({"Access-Control-Allow-Origin", origin});
     res.headers.push_back({"Vary", "Origin"});
@@ -367,6 +370,9 @@ void HandleApi(HttpRequest& req, HttpResponse& res) {
     res.headers.push_back({"Access-Control-Max-Age", "600"});
     return;
   }
+
+  // Everything outside /api/ is the web panel (http://127.0.0.1:47100, https://<pc-ip>:47102).
+  if (ServeWebPanel(req, res)) return;
 
   const std::string& p = req.path;
   const std::string& m = req.method;

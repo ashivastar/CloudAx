@@ -6,6 +6,38 @@ import type { Device, FileEntry, SharedFolder } from "./protocol";
 
 export const DEFAULT_AGENT_URL = "http://127.0.0.1:47100";
 
+const isLoopback = (h: string) => h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+
+/**
+ * The device to talk to by default. When this panel is served by a CloudAx device itself
+ * (http://127.0.0.1:47100 on the PC, or https://<pc-ip>:47102 from another computer such as a
+ * Chromebox), that device is the default; otherwise the CloudAx app on this computer.
+ */
+export function defaultAgentUrl(): string {
+  if (typeof window === "undefined") return DEFAULT_AGENT_URL;
+  const { protocol, hostname, port, origin } = window.location;
+  if (protocol === "https:" && /^471\d\d$/.test(port)) return origin;
+  if (protocol === "http:" && isLoopback(hostname) && port === "47100") return origin;
+  return DEFAULT_AGENT_URL;
+}
+
+/** "192.168.1.15" -> "https://192.168.1.15:47102"; loopback addresses stay http on 47100. */
+export function normalizeAgentUrl(input: string): string {
+  let s = input.trim().replace(/\/+$/, "");
+  if (!s) return defaultAgentUrl();
+  if (!/^https?:\/\//i.test(s)) {
+    const host = s.replace(/:\d+$/, "");
+    s = (isLoopback(host) ? "http://" : "https://") + s;
+  }
+  try {
+    const u = new URL(s);
+    if (!u.port) u.port = isLoopback(u.hostname) ? "47100" : "47102";
+    return u.origin;
+  } catch {
+    return s;
+  }
+}
+
 export class AgentError extends Error {
   constructor(message: string, public status: number) {
     super(message);

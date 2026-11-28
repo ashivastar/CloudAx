@@ -1,16 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { useMemo } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useMemo } from "react";
 import { actions, useStore } from "@/lib/store";
 import { ALL_PERMISSIONS } from "@/lib/protocol";
 import { ago, PATH_LABEL, PLATFORM_LABEL } from "@/lib/format";
 import { Icon } from "@/components/Icon";
 import { Callout, Empty, PathBadge, PlatformIcon, PresenceBadge, Quality, useAction } from "@/components/ui";
 
-export default function DeviceDetail() {
-  const { id } = useParams<{ id: string }>();
+export default function DevicePage() {
+  return (
+    <Suspense fallback={null}>
+      <DeviceDetail />
+    </Suspense>
+  );
+}
+
+function DeviceDetail() {
+  const id = useSearchParams().get("id") ?? "";
   const router = useRouter();
   const run = useAction();
   const devices = useStore((s) => s.devices);

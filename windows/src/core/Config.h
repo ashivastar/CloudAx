@@ -48,7 +48,7 @@ struct Config {
   int lanPort = 47102;
   /** Developer option: address the LAN listener binds to ("0.0.0.0" = all networks). */
   std::string lanBind = "0.0.0.0";
-  std::string webPanelUrl = "http://localhost:3000";
+  std::string webPanelUrl = "http://127.0.0.1:47100";  // built-in panel (see net/WebPanel)
   std::vector<SharedFolder> folders;
   std::vector<Client> clients;
   std::vector<RemoteLink> remotes;

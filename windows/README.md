@@ -74,6 +74,18 @@ packaging/  MSIX manifest, Store assets, make-msix.ps1
 
 Data lives in `%LOCALAPPDATA%\CloudAx\` (`config.json`, `cloudax.log`). Tokens, keys and pairing codes are never logged.
 
+## Built-in web panel
+
+`build.ps1` embeds the static export of `../web` (`web/out`, from `npm run build`) into `CloudAx.exe` as resources
+(`tools/embed_web.py`). The agent serves it outside `/api/`:
+
+- `http://127.0.0.1:47100/` — on this PC
+- `https://<pc-ip>:47102/` — from a Chromebox or another computer (accept the self-signed certificate once)
+
+Requests from the panel are same-origin. Other browser origins must be on the allow-list
+(`http://localhost:3000`, `https://connect.axaption.com`, the configured `webPanelUrl`) and get CORS +
+`Access-Control-Allow-Private-Network`. Build files are cached as immutable; pages are `no-cache`.
+
 ## Opening folders on a phone (Phones & devices)
 
 The **Phones & devices** page makes this PC a client of a phone running CloudAx with **Share** on:

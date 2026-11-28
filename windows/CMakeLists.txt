@@ -7,6 +7,16 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # Static CRT: CloudAx.exe runs without installing the Visual C++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Web panel (static export of ../web, built with `npm run build`) embedded as resources.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(WEB_OUT "${CMAKE_SOURCE_DIR}/../web/out")
+file(GLOB_RECURSE WEB_FILES CONFIGURE_DEPENDS "${WEB_OUT}/*")
+add_custom_command(
+  OUTPUT "${CMAKE_BINARY_DIR}/webres.rc" "${CMAKE_BINARY_DIR}/webres.cpp"
+  COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tools/embed_web.py" "${WEB_OUT}" "${CMAKE_BINARY_DIR}"
+  DEPENDS "${CMAKE_SOURCE_DIR}/tools/embed_web.py" ${WEB_FILES}
+  COMMENT "Embedding web panel")
+
 add_executable(CloudAx WIN32
   src/main.cpp
   src/core/App.cpp
@@ -23,12 +33,16 @@ add_executable(CloudAx WIN32
   src/net/HttpServer.cpp
   src/net/Remote.cpp
   src/net/Tls.cpp
+  src/net/WebPanel.cpp
+  "${CMAKE_BINARY_DIR}/webres.cpp"
+  "${CMAKE_BINARY_DIR}/webres.rc"
   src/ui/MainWindow.cpp
   src/ui/InputBox.cpp
   res/app.rc
   res/app.manifest
 )
 
+target_include_directories(CloudAx PRIVATE src)
 target_compile_definitions(CloudAx PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(CloudAx PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /EHsc /wd4100)
 target_link_options(CloudAx PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)

@@ -88,7 +88,10 @@ Served by each native app on two listeners with the same routes:
 
 The LAN certificate is self-signed **with the device identity key**, so SHA-256 of the certificate's
 SubjectPublicKeyInfo equals the device fingerprint. Clients pin that fingerprint (no CA, host name not checked).
-Browser requests (with an `Origin` header) are refused on the LAN listener. All bodies are JSON unless noted.
+Both listeners also serve the web panel (static files) for paths outside `/api/`. Browser requests are accepted when
+same-origin (the panel served by that device) or from an allow-listed origin (`http://localhost:3000`,
+`https://connect.axaption.com`, the configured panel URL) with CORS and Private Network Access headers;
+other origins get 403. All bodies are JSON unless noted.
 
 Guards on every request:
 - `Host` must be `127.0.0.1:47100`, `localhost:47100` or `[::1]:47100` (blocks DNS-rebinding).

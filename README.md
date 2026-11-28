@@ -9,7 +9,7 @@ plus a lightweight web control panel at `connect.axaption.com`.
 
 | Folder | What | Status |
 |---|---|---|
-| `web/` | Web control panel (Next.js + TypeScript) | Working — shows **live data** from paired devices |
+| `web/` | Web control panel (Next.js, static export) | Working — served by the Windows app; use it from Chrome on a Chromebox |
 | `windows/` | Windows app (C++20, Win32 + Direct2D, MSIX) | Working — see `windows/README.md` |
 | `android/` | Android app (Kotlin + Compose) | Working on the same Wi-Fi — see `android/README.md` |
 | `chromeos/` | ChromeOS / Linux app (Python + GTK 4, `.deb`) | Working, tested in WSL — see `chromeos/README.md` |
@@ -29,6 +29,23 @@ The web panel is a **control panel and file-access interface**. It never pretend
 A browser can only reach a device's files while the CloudAx app is running on that device,
 and can never raise its own permissions — those are set on the device.
 
+## Use it from a Chromebox (Chrome browser)
+
+The Windows app serves the web panel itself:
+
+1. On the PC: CloudAx → Settings → turn on **Allow phones and devices on this network** (and **Fix** if it shows a firewall warning).
+2. On the Chromebox, open Chrome at the address Settings shows, e.g. **https://192.168.1.15:47102**.
+3. Chrome warns *"Your connection is not private"* because the certificate is the PC's own key, not a public one.
+   Choose **Advanced → Proceed** once. (The panel later shows the PC's key — compare it with the PC's Overview page.)
+4. **Pair device** → enter the code from CloudAx → Pairing on the PC. Then open **Files**.
+
+On the PC itself the same panel is at **http://127.0.0.1:47100** (no warning).
+The ChromeOS Linux app in `chromeos/` stays available as an alternative.
+
+**Later on axaption.com:** `npm run build` in `web/` produces plain files in `web/out/` that can be hosted anywhere
+(e.g. connect.axaption.com). The PCs already allow that origin (CORS + Chrome Private Network Access). Until each device
+has a certificate browsers trust, the one-time warning in step 3 is still needed.
+
 ## Try it (Windows PC)
 
 ```powershell
@@ -36,8 +53,10 @@ cd windows; .\build.ps1; .\build\Release\CloudAx.exe
 ```
 
 ```powershell
-cd web; npm install; npm run dev
+cd web; npm install; npm run build   # static panel -> web/out, embedded into CloudAx.exe by windows\build.ps1
 ```
+
+For panel development: `npm run dev` (http://localhost:3000, talks to the CloudAx app on the same PC).
 
 1. In CloudAx: **Shared folders → Add folder**, then **Pairing → Create pairing code**.
 2. Open http://localhost:3000 → **Pair device**, enter the code.

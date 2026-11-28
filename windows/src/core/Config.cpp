@@ -31,6 +31,7 @@ bool Config::Load() {
   lanPort = (int)j["lanPort"].asInt(47102);
   if (j.has("lanBind")) lanBind = j.str("lanBind");
   if (j.has("webPanelUrl")) webPanelUrl = j.str("webPanelUrl");
+  if (webPanelUrl == "http://localhost:3000") webPanelUrl = "http://127.0.0.1:47100";  // old dev-server default
 
   folders.clear();
   for (auto& f2 : j["folders"].items()) {

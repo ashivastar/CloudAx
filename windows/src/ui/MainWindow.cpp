@@ -667,8 +667,8 @@ void MainWindow::PagePairing(float x, float& y, float w) {
   Text(L"How it works", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
   y += 30;
   const wchar_t* steps[] = {
-      L"1.  Open the CloudAx web panel in your browser and go to Pair device.",
-      L"2.  Type the code shown above. The browser and this PC exchange keys over 127.0.0.1 only.",
+      L"1.  Browser on this PC: open http://127.0.0.1:47100. Chromebox or another computer: open https://<this PC's IP>:47102 (Settings shows it).",
+      L"2.  Go to Pair device and type the code shown above. Phones use the CloudAx app instead.",
       L"3.  The new app starts read-only. Allow uploads or deletes for it under Connected apps.",
   };
   for (auto s : steps) {
@@ -927,7 +927,8 @@ void MainWindow::PageSettings(float x, float& y, float w) {
     lanSub = L"Off. Paired phones can only reach this PC when this is on.";
   }
   Text(lanSub, {x + 20, y + 40, x + w - 80, y + 60}, fSmall_.Get(), lanColor);
-  Text(L"Only apps you paired with a code can use it. CloudAx is only opened in Windows Firewall for Private (home) networks.",
+  Text(L"Web panel for a Chromebox or another computer: open the address above in Chrome and accept the certificate warning once "
+       L"(it's this PC's own key). Only devices paired with a code get access; the firewall rule is for Private networks only.",
        {x + 20, y + 64, x + w - 80, y + 100}, fSmall_.Get(), p_.text3, Align::Left, true);
   Toggle(x + w - 60, y + 26, c.lanEnabled, [this] { ToggleLan(); });
   if (fwWarn) {

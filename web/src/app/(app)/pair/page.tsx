@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { actions, DEFAULT_AGENT_URL } from "@/lib/store";
-import type { AgentInfo } from "@/lib/agent";
+import { actions } from "@/lib/store";
+import { defaultAgentUrl, normalizeAgentUrl, type AgentInfo } from "@/lib/agent";
 import { getWebIdentity, type WebIdentity } from "@/lib/identity";
 import { Icon } from "@/components/Icon";
 import { Callout, PageHeader, useAction } from "@/components/ui";
@@ -12,7 +12,8 @@ export default function PairPage() {
   const router = useRouter();
   const run = useAction();
   const [code, setCode] = useState("");
-  const [agentUrl, setAgentUrl] = useState(DEFAULT_AGENT_URL);
+  const [address, setAddress] = useState("");
+  const agentUrl = normalizeAgentUrl(address);
   const [found, setFound] = useState<AgentInfo | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -35,7 +36,9 @@ export default function PairPage() {
 
   useEffect(() => {
     getWebIdentity().then(setMe, (e) => setIdError((e as Error).message));
-    void probe(DEFAULT_AGENT_URL);
+    const d = defaultAgentUrl();
+    setAddress(d);
+    void probe(d);
   }, [probe]);
 
   function format(v: string) {
@@ -51,12 +54,12 @@ export default function PairPage() {
       id = (await actions.pair(agentUrl, code)).id;
     });
     setBusy(false);
-    if (ok) router.push(`/devices/${id}`);
+    if (ok) router.push(`/device?id=${encodeURIComponent(id)}`);
   }
 
   return (
     <>
-      <PageHeader title="Pair a device" sub="Connect this browser to the CloudAx app on your PC." />
+      <PageHeader title="Pair a device" sub="Connect this browser to CloudAx on your PC — on this computer or on your Wi-Fi." />
       <div className="grid grid-2" style={{ alignItems: "start" }}>
         <form className="card stack" onSubmit={submit}>
           <div className="row" style={{ alignItems: "flex-start" }}>
@@ -71,7 +74,7 @@ export default function PairPage() {
                 </>
               ) : (
                 <>
-                  <div style={{ fontWeight: 650 }}>CloudAx app not found</div>
+                  <div style={{ fontWeight: 650 }}>CloudAx not found at {agentUrl}</div>
                   <div className="small faint">{probeError}</div>
                 </>
               )}
@@ -92,13 +95,22 @@ export default function PairPage() {
             <input id="code" className="input code-input" value={code} onChange={(e) => setCode(format(e.target.value))} placeholder="XXXX-XXXX" autoComplete="off" spellCheck={false} />
           </div>
 
-          <details>
-            <summary className="small muted" style={{ cursor: "pointer" }}>Advanced: agent address</summary>
-            <div className="field" style={{ marginTop: 8 }}>
-              <input className="input mono" value={agentUrl} onChange={(e) => setAgentUrl(e.target.value.trim())} onBlur={() => probe(agentUrl)} />
-              <span className="small faint">Default {DEFAULT_AGENT_URL}. The agent only listens on this PC (loopback).</span>
-            </div>
-          </details>
+          <div className="field">
+            <label htmlFor="addr">Device address</label>
+            <input id="addr" className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} onBlur={() => probe(agentUrl)}
+              placeholder="192.168.1.15:47102" autoComplete="off" spellCheck={false} />
+            <span className="small faint">
+              This computer: 127.0.0.1:47100. Another PC on your Wi-Fi: the address in CloudAx on that PC → Settings
+              (for example 192.168.1.15:47102).
+            </span>
+          </div>
+          {!found && !checking && agentUrl.startsWith("https://") && agentUrl !== (typeof window !== "undefined" ? window.location.origin : "") && (
+            <Callout tone="warn">
+              First time on this browser? The PC uses its own certificate, so Chrome must be told to trust it once:{" "}
+              <a href={agentUrl} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "underline" }}>open {agentUrl}</a>, choose{" "}
+              <b>Advanced → Proceed</b>, then press <b>Check</b>. Make sure the key shown here matches the PC&apos;s Overview page.
+            </Callout>
+          )}
 
           <button className="btn primary" type="submit" disabled={busy || !found || code.replace("-", "").length !== 8} style={{ height: 40 }}>
             <Icon name={busy ? "loader" : "pair"} size={16} className={busy ? "spin" : ""} /> {busy ? "Pairing…" : "Pair device"}

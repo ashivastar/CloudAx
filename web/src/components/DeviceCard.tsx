@@ -8,7 +8,7 @@ import { PathBadge, PlatformIcon, PresenceBadge, Quality } from "./ui";
 export function DeviceCard({ device }: { device: Device }) {
   const d = device;
   return (
-    <Link href={`/devices/${d.id}`} className="card device-card">
+    <Link href={`/device?id=${encodeURIComponent(d.id)}`} className="card device-card">
       <div className="row">
         <PlatformIcon device={d} />
         <div className="grow">
