@@ -1,17 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { actions, useStore, type Theme } from "@/lib/store";
 import { getWebIdentity, resetWebIdentity, type WebIdentity } from "@/lib/identity";
 import { Icon } from "@/components/Icon";
 import { PageHeader, useToast } from "@/components/ui";
 
 export default function SettingsPage() {
-  const router = useRouter();
   const toast = useToast();
   const theme = useStore((s) => s.theme);
-  const session = useStore((s) => s.session);
+  const links = useStore((s) => s.links);
   const [me, setMe] = useState<WebIdentity | null>(null);
   const [perm, setPerm] = useState<string>("default");
 
@@ -72,22 +70,21 @@ export default function SettingsPage() {
         <section className="card">
           <div className="card-head"><h2>Security</h2></div>
           <dl className="kv left" style={{ margin: 0 }}>
-            <dt>Signed in as</dt><dd>{session?.user.name} · {session?.user.email}</dd>
-            <dt>Session expires</dt><dd>{session ? new Date(session.expiresAt).toLocaleString() : "—"}</dd>
+            <dt>Paired devices</dt><dd>{links.length}</dd>
+            <dt>Mode</dt><dd>Local — talks only to CloudAx apps on this PC</dd>
             <dt>Browser key</dt><dd className="mono">{me ? `${me.algorithm} · ${me.fingerprint}` : "—"}</dd>
           </dl>
           <div className="row wrap" style={{ marginTop: 14 }}>
             <button className="btn" onClick={resetKey}><Icon name="key" size={15} /> Rotate browser key</button>
-            <button className="btn" onClick={() => { actions.logout(); router.replace("/login"); }}><Icon name="logout" size={15} /> Sign out</button>
           </div>
         </section>
 
         <section className="card">
-          <div className="card-head"><h2>Demo data</h2></div>
+          <div className="card-head"><h2>Notifications history</h2></div>
           <div className="row wrap">
-            <div className="grow small faint">Restore the sample devices, folders and sync jobs. Your session and browser key are kept.</div>
-            <button className="btn danger" onClick={() => { if (confirm("Reset all demo data?")) { actions.resetDemo(); toast("Demo data reset"); } }}>
-              <Icon name="refresh" size={15} /> Reset demo
+            <div className="grow small faint">Clear the notification list in this browser.</div>
+            <button className="btn" onClick={() => { actions.clearNotices(); toast("Notifications cleared"); }}>
+              <Icon name="trash" size={15} /> Clear
             </button>
           </div>
         </section>

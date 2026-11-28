@@ -5,17 +5,16 @@ plus a lightweight web control panel at `connect.axaption.com`.
 
 > One private network. All personal devices. Complete ownership.
 
-## Repository layout
+## Folder layout
 
-| Path | What | Status |
+| Folder | What | Status |
 |---|---|---|
-| `web/` | Web control panel (Next.js + TypeScript) | **Round 1 — built, running in demo mode** |
-| `protocol/` | Shared protocol spec (records, API, signaling) | v1 draft |
+| `web/` | Web control panel (Next.js + TypeScript) | Working — shows **live data** from paired devices |
+| `windows/` | Windows app (C++20, Win32 + Direct2D, MSIX) | Working — see `windows/README.md` |
+| `android/` | Android app (Kotlin) | Not started |
+| `chromeos/` | ChromeOS / Linux app | Not started |
+| `protocol/` | Shared protocol spec | v1 draft |
 | `docs/` | Architecture notes | draft |
-| `apps/windows/` | Rust + Tauri, WireGuardNT | next round |
-| `apps/android/` | Kotlin, VpnService | next round |
-| `apps/chromeos/` | Rust (Crostini / Linux) | next round |
-| `server/` | Coordination + signaling + relay (Rust) | next round |
 
 ## Design rule: the website is not a copy of the native apps
 
@@ -23,39 +22,36 @@ The web panel is a **control panel and file-access interface**. It never pretend
 
 | Native apps own | Web panel owns |
 |---|---|
-| WireGuard private networking, OS integration | Sign-in, device list and status |
-| Background service, auto-reconnect | Pairing and authorization, permissions |
-| Folder sync engine (change detection, versions) | Sync **status**, pause/retry, conflict decisions |
-| Full filesystem access to shared folders | Browse / upload / download / rename / move / delete in folders shared *with the web* |
-| Large transfers, LAN discovery (mDNS) | Small/medium transfers (≤ 512 MB) over WebRTC |
-| Remote services, remote commands | Diagnostics of the browser and device reachability |
+| Device identity, shared folders, permissions | Pairing this browser, device list and live status |
+| Local agent API, LAN discovery | Browse / upload / download / rename / move / delete in shared folders |
+| Folder sync engine (later), networking (later) | Transfer progress, diagnostics, notifications |
 
-A browser can only reach a device's files while the CloudAx app is running on that device.
+A browser can only reach a device's files while the CloudAx app is running on that device,
+and can never raise its own permissions — those are set on the device.
 
-## Running the web panel
+## Try it (Windows PC)
 
 ```powershell
-cd web
-npm install
-npm run dev
+cd windows; .\build.ps1; .\build\Release\CloudAx.exe
 ```
 
-Open http://localhost:3000 and choose **Continue in demo mode**.
+```powershell
+cd web; npm install; npm run dev
+```
 
-Other scripts: `npm run build`, `npm start`, `npm run typecheck`.
+1. In CloudAx: **Shared folders → Add folder**, then **Pairing → Create pairing code**.
+2. Open http://localhost:3000 → **Pair device**, enter the code.
+3. In CloudAx → **Connected apps**, allow *Upload & edit* / *Delete* for the browser if you want them.
 
-## What is real vs. simulated (round 1)
+## What works today, and what doesn't yet
 
-**Real, working now**
-- Full UI: dashboard, devices, device detail, files, transfers, sync, pairing, diagnostics, settings; dark/light theme; mobile layout.
-- Browser device identity: Ed25519 key pair (ECDSA P-256 fallback) generated with WebCrypto, non-extractable, stored in IndexedDB; SHA-256 fingerprint; key rotation.
-- SHA-256 integrity hash of every uploaded file; files uploaded in the tab can be downloaded back byte-for-byte.
-- Diagnostics: real browser capability checks and a real WebRTC ICE candidate test (optional self-hosted STUN URL, CGNAT range detection).
-- Permission model: new devices get nothing until fingerprint check + authorize; remote commands off by default with an extra confirmation.
+**Working and tested on Windows 11 Pro**
+- Pairing browser ↔ Windows app with one-time codes; read-only by default; revocation.
+- Real device status (OS, build, IP, response time), online/offline detection and automatic reconnect.
+- Real file listing, download (byte-exact, resumable), upload (SHA-256 verified by the device), new folder, rename, move, delete to Recycle Bin.
+- Security checks: bad Host / Origin rejected, unpaired requests rejected, permissions enforced on the device, path traversal and Windows reserved names refused.
 
-**Simulated (no server / native apps yet)**
-- Sign-in is local to the browser (no password).
-- Devices, shared folders, file listings, sync jobs and connection paths are sample data in `localStorage`.
-- Transfer speed/progress is simulated per connection path; downloads of sample files give a placeholder `.demo.txt`.
-
-All simulation lives in `web/src/lib/store.ts` behind named actions, so the real HTTPS/WebSocket/WebRTC client can replace it without UI changes. The contract it must meet is in `protocol/PROTOCOL.md`.
+**Not yet**
+- Access from outside this PC (other devices / internet): needs the coordination server and TLS. The agent currently listens on 127.0.0.1 only.
+- Android and ChromeOS apps, folder sync, WireGuard networking.
+- Accounts / sign-in on connect.axaption.com.

@@ -6,51 +6,53 @@ import { useStore } from "@/lib/store";
 import { DeviceCard } from "@/components/DeviceCard";
 import { TransferRow } from "@/components/TransferRow";
 import { Icon } from "@/components/Icon";
-import { Callout, Empty, PageHeader, SyncBadge } from "@/components/ui";
-import { ago } from "@/lib/format";
+import { Empty, PageHeader } from "@/components/ui";
+import { bytes } from "@/lib/format";
 
 export default function Dashboard() {
   const devices = useStore((s) => s.devices);
   const transfers = useStore((s) => s.transfers);
-  const sync = useStore((s) => s.sync);
-  const session = useStore((s) => s.session);
+  const folders = useStore((s) => s.folders);
 
   const stats = useMemo(() => {
     const online = devices.filter((d) => d.presence !== "offline").length;
-    const direct = devices.filter((d) => d.presence !== "offline" && d.path !== "relay" && d.path !== "none").length;
     const active = transfers.filter((t) => t.state === "active" || t.state === "hashing").length;
-    const syncIssues = sync.filter((j) => j.state === "conflict" || j.state === "error").length;
-    const pending = devices.filter((d) => !d.authorized);
-    return { online, direct, active, syncIssues, pending };
-  }, [devices, transfers, sync]);
+    const sent = transfers.filter((t) => t.state === "done").reduce((a, t) => a + t.size, 0);
+    return { online, active, sent };
+  }, [devices, transfers]);
 
-  const recent = transfers.slice(0, 4);
-  const hello = session?.user.name.split(" ")[0] ?? "there";
+  if (devices.length === 0) {
+    return (
+      <>
+        <PageHeader title="Welcome to CloudAx" sub="Connect this browser to your devices to get started." />
+        <div className="card">
+          <Empty icon="pair" title="No devices paired yet">
+            <ol className="muted" style={{ textAlign: "left", maxWidth: 520, margin: "8px auto 18px", lineHeight: 1.8 }}>
+              <li>Install and open <b>CloudAx for Windows</b> on your PC.</li>
+              <li>In the app, open <b>Pairing</b> and click <b>Create pairing code</b>.</li>
+              <li>Enter that code here on the Pair device page.</li>
+            </ol>
+            <Link href="/pair" className="btn primary"><Icon name="pair" size={16} /> Pair a device</Link>
+          </Empty>
+        </div>
+      </>
+    );
+  }
 
+  const recent = transfers.slice(0, 5);
   return (
     <>
-      <PageHeader title={`Hello, ${hello}`} sub="Your private network at a glance.">
-        <Link href="/pair" className="btn">
-          <Icon name="plus" size={16} /> Pair device
-        </Link>
-        <Link href="/files" className="btn primary">
-          <Icon name="upload" size={16} /> Send files
-        </Link>
+      <PageHeader title="Dashboard" sub="Live status of your paired devices.">
+        <Link href="/pair" className="btn"><Icon name="plus" size={16} /> Pair device</Link>
+        <Link href="/files" className="btn primary"><Icon name="folder" size={16} /> Open files</Link>
       </PageHeader>
 
       <div className="stack">
-        {stats.pending.length > 0 && (
-          <Callout tone="warn">
-            <b>{stats.pending.map((d) => d.name).join(", ")}</b> paired but has no access yet.{" "}
-            <Link href={`/devices/${stats.pending[0].id}`} style={{ textDecoration: "underline" }}>Verify and authorize</Link>
-          </Callout>
-        )}
-
         <div className="grid grid-4">
-          <Stat icon="devices" label="Devices online" value={`${stats.online}/${devices.length}`} sub={`${stats.direct} on a direct path`} />
-          <Stat icon="transfer" label="Active transfers" value={String(stats.active)} sub={`${transfers.filter((t) => t.state === "done").length} completed`} />
-          <Stat icon="sync" label="Sync jobs" value={String(sync.length)} sub={stats.syncIssues ? `${stats.syncIssues} need attention` : "All healthy"} warn={stats.syncIssues > 0} />
-          <Stat icon="shield" label="Encryption" value="E2E" sub="Device keys · TLS to server" />
+          <Stat icon="devices" label="Devices online" value={`${stats.online}/${devices.length}`} sub="Checked every 5 seconds" />
+          <Stat icon="folder" label="Shared folders" value={String(folders.length)} sub="Shared with this browser" />
+          <Stat icon="transfer" label="Active transfers" value={String(stats.active)} sub={`${bytes(stats.sent)} moved so far`} />
+          <Stat icon="lock" label="Connection" value="Local" sub="127.0.0.1 · never leaves this PC" />
         </div>
 
         <section>
@@ -58,62 +60,33 @@ export default function Dashboard() {
             <h2>Devices</h2>
             <Link href="/devices" className="small muted">View all</Link>
           </div>
-          {devices.length === 0 ? (
-            <div className="card">
-              <Empty icon="devices" title="No devices yet">
-                <p>Install CloudAx on your PC, phone or Chromebox, then pair it here.</p>
-                <Link href="/pair" className="btn primary">Pair a device</Link>
-              </Empty>
-            </div>
-          ) : (
-            <div className="grid grid-3">
-              {devices.map((d) => <DeviceCard key={d.id} device={d} />)}
-            </div>
-          )}
+          <div className="grid grid-3">{devices.map((d) => <DeviceCard key={d.id} device={d} />)}</div>
         </section>
 
-        <div className="grid grid-2">
-          <section className="card">
-            <div className="card-head">
-              <h2>Recent transfers</h2>
-              <Link href="/transfers" className="small muted">All transfers</Link>
-            </div>
-            {recent.length === 0 ? (
-              <Empty icon="transfer" title="No transfers yet">
-                <p className="small">Upload files to a device from the Files page.</p>
-              </Empty>
-            ) : (
-              recent.map((t) => <TransferRow key={t.id} t={t} device={devices.find((d) => d.id === t.deviceId)} compact />)
-            )}
-          </section>
-          <section className="card">
-            <div className="card-head">
-              <h2>Sync</h2>
-              <Link href="/sync" className="small muted">Details</Link>
-            </div>
-            {sync.map((j) => (
-              <div key={j.id} className="row" style={{ padding: "10px 0", borderBottom: "1px solid var(--line)" }}>
-                <Icon name="sync" size={16} className={j.state === "syncing" ? "spin" : ""} />
-                <div className="grow">
-                  <div style={{ fontWeight: 600 }}>{j.name}</div>
-                  <div className="small faint">Last sync {ago(j.lastSync)}</div>
-                </div>
-                <SyncBadge state={j.state} />
-              </div>
-            ))}
-          </section>
-        </div>
+        <section className="card">
+          <div className="card-head">
+            <h2>Recent transfers</h2>
+            <Link href="/transfers" className="small muted">All transfers</Link>
+          </div>
+          {recent.length === 0 ? (
+            <Empty icon="transfer" title="No transfers yet">
+              <p className="small">Upload or download files from the Files page.</p>
+            </Empty>
+          ) : (
+            recent.map((t) => <TransferRow key={t.id} t={t} device={devices.find((d) => d.id === t.deviceId)} compact />)
+          )}
+        </section>
       </div>
     </>
   );
 }
 
-function Stat({ icon, label, value, sub, warn }: { icon: Parameters<typeof Icon>[0]["name"]; label: string; value: string; sub: string; warn?: boolean }) {
+function Stat({ icon, label, value, sub }: { icon: Parameters<typeof Icon>[0]["name"]; label: string; value: string; sub: string }) {
   return (
     <div className="card stat">
       <div className="label"><Icon name={icon} size={15} /> {label}</div>
       <div className="value">{value}</div>
-      <div className="sub" style={warn ? { color: "var(--warn)" } : undefined}>{sub}</div>
+      <div className="sub">{sub}</div>
     </div>
   );
 }

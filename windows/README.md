@@ -1,0 +1,59 @@
+# CloudAx for Windows
+
+Native Windows 10/11 app. **C++20, Win32 + Direct2D/DirectWrite**, no external dependencies,
+static runtime: a single ~590 KB `CloudAx.exe`. Packaged as MSIX for the Microsoft Store.
+
+## What it does (working now)
+
+| Feature | Details |
+|---|---|
+| Device identity | ECDSA P-256 key in Windows key storage (CNG), private key non-exportable. Fingerprint = SHA-256 of the public key. |
+| Local agent API | HTTP on **127.0.0.1:47100 only** (loopback; not reachable from the network). Used by the web panel. See `../protocol/PROTOCOL.md` §6. |
+| Pairing | One-time 8-character code, valid 5 min, single use, cancelled after 5 wrong tries. New apps get read-only access. |
+| Permissions | Per paired app: browse/download, upload/edit, delete, diagnostics. Changed only in this app. |
+| Shared folders | Only chosen folders are reachable. Drive roots, Windows, Program Files and AppData are refused. Per-folder web access and read-only switches. |
+| File operations | List, download (with resume/Range), upload (streamed to disk, SHA-256 verified), new folder, rename, move, delete (to Recycle Bin). |
+| Path safety | Every path checked component by component: no `..`, `:` (ADS), reserved names (CON, NUL…), symlinks or junctions. |
+| LAN discovery | UDP multicast `239.255.67.88:47101`, TTL 1. Finds other CloudAx devices; finding a device grants nothing. |
+| Web protection | Host-header check (DNS rebinding), CORS allow-list (`localhost:3000`, `connect.axaption.com`), bearer tokens stored only as SHA-256 hashes. |
+| App | Dark/light theme following Windows, per-monitor DPI, tray icon, close-to-tray, start with Windows, activity log. |
+
+Not yet: internet connections (needs the coordination server), WireGuard tunnel, folder sync, transfers to phone/Chromebox.
+
+## Build
+
+Needs Visual Studio 2022/2026 (or Build Tools) with **Desktop development with C++**.
+
+```powershell
+.\build.ps1            # -> build\Release\CloudAx.exe
+.\build.ps1 -Debug     # -> build\Debug\CloudAx.exe
+```
+
+## Microsoft Store package
+
+```powershell
+.\build.ps1
+.\packaging\make-msix.ps1   # -> build\CloudAx-0.1.0.0-x64.msix (unsigned)
+```
+
+Before uploading in Partner Center:
+1. Reserve the app name **CloudAx** in Partner Center.
+2. Copy the **Package/Identity/Name** and **Publisher** values from *Product identity* into `packaging/AppxManifest.xml`.
+3. Re-run `make-msix.ps1` and upload the `.msix`. The Store signs it.
+
+To install the package on your own PC before submitting, it must be signed with a certificate your PC trusts
+(e.g. a self-signed one added to *Trusted People*). That changes your PC's trust settings, so do it deliberately.
+
+Icons: `python tools/make_icons.py .` regenerates `res/cloudax.ico` and `packaging/Assets/*.png`.
+
+## Layout
+
+```
+src/core/   App state, config, identity (CNG), file service, system info, JSON, utilities
+src/net/    HTTP server (Winsock), agent API routes, LAN discovery
+src/ui/     Main window (Direct2D), tray
+res/        Icon, version info, manifest (PerMonitorV2, UTF-8)
+packaging/  MSIX manifest, Store assets, make-msix.ps1
+```
+
+Data lives in `%LOCALAPPDATA%\CloudAx\` (`config.json`, `cloudax.log`). Tokens, keys and pairing codes are never logged.

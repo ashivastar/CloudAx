@@ -1,0 +1,80 @@
+#include "core/Platform.h"
+
+#include <objbase.h>
+#include <shellapi.h>
+
+#include "core/App.h"
+#include "core/Util.h"
+#include "net/Api.h"
+#include "net/Discovery.h"
+#include "net/HttpServer.h"
+#include "ui/MainWindow.h"
+
+using namespace cx;
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
+  // One CloudAx per user session: a second launch just brings the first window forward.
+  HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\Axaption.CloudAx.Windows");
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (HWND other = FindWindowW(L"CloudAxMainWindow", nullptr)) {
+      ShowWindow(other, SW_SHOW);
+      ShowWindow(other, SW_RESTORE);
+      SetForegroundWindow(other);
+    }
+    return 0;
+  }
+
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+
+  auto& app = App::I();
+  std::wstring error;
+  if (!app.Init(error)) {
+    MessageBoxW(nullptr, (L"CloudAx could not start:\n\n" + error).c_str(), L"CloudAx", MB_ICONERROR);
+    return 1;
+  }
+  app.Log(0, L"CloudAx " CLOUDAX_VERSION_W L" started on " + Widen(app.sys.osName));
+
+  // Local agent API: loopback only. Browsers on this PC reach it; nothing on the network can.
+  HttpServer server;
+  int port;
+  {
+    std::lock_guard lk(app.mu);
+    port = app.cfg.port;
+  }
+  std::string err;
+  app.agentRunning = server.Start("127.0.0.1", port, HandleApi, err);
+  if (app.agentRunning) app.Log(0, L"Agent listening on 127.0.0.1:" + std::to_wstring(port));
+  else {
+    app.agentError = err;
+    app.Log(2, L"Agent could not start: " + Widen(err));
+  }
+
+  Discovery discovery;
+  discovery.Start();
+
+  bool background = cmdLine && wcsstr(cmdLine, L"--background");
+  MainWindow window;
+  if (!window.Create(inst, background)) {
+    MessageBoxW(nullptr, L"Could not create the CloudAx window.", L"CloudAx", MB_ICONERROR);
+    return 1;
+  }
+
+  MSG msg;
+  while (GetMessageW(&msg, nullptr, 0, 0)) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+
+  app.Log(0, L"CloudAx stopped");
+  discovery.Stop();
+  server.Stop();
+  app.Shutdown();
+  WSACleanup();
+  CoUninitialize();
+  ReleaseMutex(single);
+  CloseHandle(single);
+  return 0;
+}

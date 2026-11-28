@@ -7,7 +7,7 @@ import { actions, useStore } from "@/lib/store";
 import { ALL_PERMISSIONS } from "@/lib/protocol";
 import { ago, PATH_LABEL, PLATFORM_LABEL } from "@/lib/format";
 import { Icon } from "@/components/Icon";
-import { Callout, Empty, PathBadge, PlatformIcon, PresenceBadge, Quality, Switch, useAction } from "@/components/ui";
+import { Callout, Empty, PathBadge, PlatformIcon, PresenceBadge, Quality, useAction } from "@/components/ui";
 
 export default function DeviceDetail() {
   const { id } = useParams<{ id: string }>();
@@ -15,36 +15,33 @@ export default function DeviceDetail() {
   const run = useAction();
   const devices = useStore((s) => s.devices);
   const allFolders = useStore((s) => s.folders);
+  const errors = useStore((s) => s.deviceErrors);
+  const links = useStore((s) => s.links);
   const d = devices.find((x) => x.id === id);
+  const link = links.find((l) => l.deviceId === id);
   const folders = useMemo(() => allFolders.filter((f) => f.deviceId === id), [allFolders, id]);
 
   if (!d) {
     return (
       <div className="card">
         <Empty icon="devices" title="Device not found">
-          <p>It may have been revoked.</p>
+          <p>It may have been removed from this browser.</p>
           <Link href="/devices" className="btn">Back to devices</Link>
         </Empty>
       </div>
     );
   }
 
-  function rename() {
-    const name = prompt("Device name", d!.name);
-    if (name != null && name !== d!.name) run(() => actions.renameDevice(d!.id, name), "Device renamed");
-  }
-
-  function revoke() {
-    if (confirm(`Revoke ${d!.name}?\n\nIts key will no longer be trusted. It will have to be paired again to reconnect.`)) {
-      actions.revokeDevice(d!.id);
-      router.replace("/devices");
+  function forget() {
+    if (confirm(`Remove ${d!.name} from this browser?\n\nThis browser's access is revoked on the device too (if it's reachable). You can pair again any time.`)) {
+      run(async () => {
+        await actions.forgetDevice(d!.id);
+        router.replace("/devices");
+      });
     }
   }
 
-  function toggle(p: (typeof ALL_PERMISSIONS)[number], on: boolean) {
-    if (p.dangerous && on && !confirm("Allow remote commands from this browser?\n\nThe device owner must ALSO approve this on the device itself. Only enable this if you need it.")) return;
-    actions.setPermission(d!.id, p.key, on);
-  }
+  const err = errors[d.id];
 
   return (
     <>
@@ -59,32 +56,18 @@ export default function DeviceDetail() {
             <div className="row wrap" style={{ marginTop: 6 }}>
               <PresenceBadge presence={d.presence} />
               {d.presence !== "offline" && <PathBadge path={d.path} />}
-              {d.authorized ? <span className="badge ok"><Icon name="shield" size={12} /> Authorized</span> : <span className="badge warn">Not authorized</span>}
+              {d.authorized ? <span className="badge ok"><Icon name="shield" size={12} /> Paired</span> : <span className="badge bad">Access revoked</span>}
             </div>
           </div>
         </div>
         <div className="row wrap">
-          <button className="btn" onClick={rename}><Icon name="edit" size={15} /> Rename</button>
-          {d.authorized && (
-            <Link href={`/files?device=${d.id}`} className="btn primary"><Icon name="folder" size={15} /> Browse files</Link>
-          )}
+          <button className="btn" onClick={() => actions.refresh()}><Icon name="refresh" size={15} /> Refresh</button>
+          {d.authorized && <Link href={`/files?device=${d.id}`} className="btn primary"><Icon name="folder" size={15} /> Browse files</Link>}
         </div>
       </div>
 
       <div className="stack">
-        {!d.authorized && (
-          <div className="card stack">
-            <Callout tone="warn">
-              <b>This device has no access yet.</b> Before authorizing, check that the fingerprint below matches the one shown in
-              the CloudAx app on that device (Settings → This device). If it doesn&apos;t match, revoke it.
-            </Callout>
-            <div className="fingerprint">{d.fingerprint}</div>
-            <div className="row">
-              <button className="btn primary" onClick={() => actions.authorizeDevice(d.id)}><Icon name="check" size={15} /> Fingerprint matches — authorize</button>
-              <button className="btn danger" onClick={revoke}>Doesn&apos;t match — revoke</button>
-            </div>
-          </div>
-        )}
+        {err && <Callout tone={d.authorized ? "warn" : "bad"}>{err}</Callout>}
 
         <div className="grid grid-2">
           <section className="card">
@@ -92,90 +75,78 @@ export default function DeviceDetail() {
             <dl className="kv" style={{ margin: 0 }}>
               <dt>Status</dt><dd>{d.presence === "offline" ? `Offline · last seen ${ago(d.lastSeen)}` : "Online"}</dd>
               <dt>Path</dt><dd>{d.presence === "offline" ? "—" : PATH_LABEL[d.path]}</dd>
-              <dt>Latency</dt><dd>{d.latencyMs != null && d.presence !== "offline" ? `${d.latencyMs} ms` : "—"}</dd>
-              <dt>Quality</dt><dd>{d.presence === "offline" ? "—" : `${d.quality}/100`}</dd>
+              <dt>Response time</dt><dd>{d.latencyMs != null ? `${d.latencyMs} ms` : "—"}</dd>
               <dt>Local IP</dt><dd className="mono">{d.localIp ?? "—"}</dd>
-              <dt>Public endpoint</dt><dd className="mono">{d.publicEndpoint ?? "—"}</dd>
+              <dt>Agent</dt><dd className="mono">{link?.agentUrl ?? "—"}</dd>
             </dl>
-            {d.path === "relay" && d.presence !== "offline" && (
-              <p className="small faint" style={{ marginBottom: 0 }}>
-                A direct path couldn&apos;t be opened (likely CGNAT on one side). Traffic goes through relay.axaption.com, still
-                end-to-end encrypted — the relay can&apos;t read it.
-              </p>
-            )}
           </section>
           <section className="card">
             <div className="card-head"><h2>Device</h2></div>
             <dl className="kv" style={{ margin: 0 }}>
               <dt>Platform</dt><dd>{PLATFORM_LABEL[d.platform]}</dd>
-              <dt>Operating system</dt><dd>{d.os}</dd>
+              <dt>Operating system</dt><dd title={d.os}>{d.os}</dd>
               <dt>CloudAx version</dt><dd>{d.appVersion}</dd>
-              <dt>Paired</dt><dd>{ago(d.pairedAt)}</dd>
-              <dt>Device ID</dt><dd className="mono">{d.id}</dd>
+              <dt>Paired</dt><dd>{ago(link?.pairedAt ?? d.pairedAt)}</dd>
             </dl>
             <div className="field" style={{ marginTop: 14 }}>
               <label>Key fingerprint (SHA-256)</label>
               <div className="fingerprint">{d.fingerprint}</div>
+              <span className="small faint">Should match the fingerprint on the device&apos;s Overview page.</span>
             </div>
           </section>
         </div>
 
-        {d.authorized && (
-          <section className="card">
-            <div className="card-head">
-              <div>
-                <h2>Web access permissions</h2>
-                <div className="small faint">What this browser is allowed to do on {d.name}. The device enforces these too.</div>
-              </div>
+        <section className="card">
+          <div className="card-head">
+            <div>
+              <h2>What this browser may do</h2>
+              <div className="small faint">Set on the device: CloudAx app → Connected apps. A browser can never raise its own permissions.</div>
             </div>
-            {ALL_PERMISSIONS.map((p) => (
+          </div>
+          {ALL_PERMISSIONS.filter((p) => p.key !== "sync.view").map((p) => {
+            const on = d.permissions.includes(p.key);
+            return (
               <div key={p.key} className="perm-row">
                 <div className="grow">
-                  <div style={{ fontWeight: 600, color: p.dangerous ? "var(--bad)" : undefined }}>
-                    {p.dangerous && <Icon name="terminal" size={14} style={{ verticalAlign: -2, marginRight: 6 }} />}
-                    {p.label}
-                  </div>
+                  <div style={{ fontWeight: 600 }}>{p.label}</div>
                   <div className="small faint">{p.hint}</div>
                 </div>
-                <Switch label={p.label} checked={d.permissions.includes(p.key)} onChange={(on) => toggle(p, on)} />
+                <span className={`badge ${on ? "ok" : ""}`}>{on ? <><Icon name="check" size={12} /> Allowed</> : "Not allowed"}</span>
               </div>
-            ))}
-          </section>
-        )}
+            );
+          })}
+        </section>
 
-        {d.authorized && (
-          <section className="card">
-            <div className="card-head">
-              <div>
-                <h2>Shared folders</h2>
-                <div className="small faint">Only folders shared from the CloudAx app on the device appear here — never the whole disk.</div>
-              </div>
+        <section className="card">
+          <div className="card-head">
+            <div>
+              <h2>Shared folders</h2>
+              <div className="small faint">Folders this device shares with the web. Add or remove them in the CloudAx app on {d.name}.</div>
             </div>
-            {folders.length === 0 ? (
-              <Empty icon="folder" title="No shared folders">Share a folder from the CloudAx app on {d.name}.</Empty>
-            ) : (
-              folders.map((f) => (
-                <div key={f.id} className="perm-row">
-                  <Icon name="folder" size={18} className="faint" />
-                  <div className="grow">
-                    <div style={{ fontWeight: 600 }}>{f.name} {f.readOnly && <span className="badge" style={{ marginLeft: 6 }}>Read-only</span>}</div>
-                    <div className="small faint mono ellipsis">{f.path}</div>
-                  </div>
-                  <span className="small muted hide-sm">Web access</span>
-                  <Switch label={`Web access for ${f.name}`} checked={f.webAccess} onChange={(on) => actions.setWebAccess(f.id, on)} />
+          </div>
+          {folders.length === 0 ? (
+            <Empty icon="folder" title="No folders shared with the web">Open CloudAx on {d.name} → Shared folders → Add folder.</Empty>
+          ) : (
+            folders.map((f) => (
+              <div key={f.id} className="perm-row">
+                <Icon name="folder" size={18} className="faint" />
+                <div className="grow">
+                  <div style={{ fontWeight: 600 }}>{f.name} {f.readOnly && <span className="badge" style={{ marginLeft: 6 }}>Read-only</span>}</div>
+                  <div className="small faint mono ellipsis">{f.path}</div>
                 </div>
-              ))
-            )}
-          </section>
-        )}
+                <Link href={`/files?device=${d.id}&folder=${f.id}`} className="btn sm">Open</Link>
+              </div>
+            ))
+          )}
+        </section>
 
         <section className="card" style={{ borderColor: "var(--bad-soft)" }}>
           <div className="row wrap">
             <div className="grow">
-              <h2 style={{ fontSize: 15 }}>Revoke device</h2>
-              <div className="small faint">Removes trust in this device&apos;s key. It will need to be paired again.</div>
+              <h2 style={{ fontSize: 15 }}>Remove device</h2>
+              <div className="small faint">Forgets this device in this browser and revokes the browser&apos;s access on it.</div>
             </div>
-            <button className="btn danger" onClick={revoke}><Icon name="trash" size={15} /> Revoke</button>
+            <button className="btn danger" onClick={forget}><Icon name="trash" size={15} /> Remove</button>
           </div>
         </section>
       </div>

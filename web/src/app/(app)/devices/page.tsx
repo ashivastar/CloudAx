@@ -30,13 +30,13 @@ export default function DevicesPage() {
       <div className="tabs" role="tablist" style={{ marginBottom: 16 }}>
         {(["all", "online", "offline", "pending"] as Filter[]).map((f) => (
           <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
-            {f === "pending" ? "Needs authorization" : f[0].toUpperCase() + f.slice(1)}
+            {f === "pending" ? "Revoked" : f[0].toUpperCase() + f.slice(1)}
             <span className="faint">{count(f)}</span>
           </button>
         ))}
       </div>
       {shown.length === 0 ? (
-        <div className="card"><Empty icon="devices" title="Nothing here">No devices match this filter.</Empty></div>
+        <div className="card"><Empty icon="devices" title={devices.length ? "Nothing here" : "No devices paired yet"}>{devices.length ? "No devices match this filter." : "Pair this browser with the CloudAx app on your PC."}</Empty></div>
       ) : (
         <div className="grid grid-3">{shown.map((d) => <DeviceCard key={d.id} device={d} />)}</div>
       )}

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSIX manifest for CloudAx for Windows.
+  Before uploading to the Microsoft Store, replace Identity Name and Publisher with the values
+  Partner Center gives you (Product management > Product identity). The Store signs the package.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap desktop rescap">
+
+  <Identity Name="Axaption.CloudAx" Publisher="CN=Axaption" Version="0.1.0.0" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>CloudAx</DisplayName>
+    <PublisherDisplayName>Axaption</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Your own private network for your PC, phone and Chromebox. Share folders and move files directly between your devices.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="CloudAx" Executable="CloudAx.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="CloudAx"
+        Description="Private device network by Axaption"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square310x310Logo="Assets\Square310x310Logo.png" ShortName="CloudAx" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#0b0f17" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Lets the user turn on "start at sign-in" in Windows Settings > Apps > Startup. Off by default. -->
+        <desktop:Extension Category="windows.startupTask" Executable="CloudAx.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="CloudAxStartup" Enabled="false" DisplayName="CloudAx" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClientServer" />
+    <Capability Name="privateNetworkClientServer" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

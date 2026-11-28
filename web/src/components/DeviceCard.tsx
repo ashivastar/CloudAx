@@ -20,10 +20,10 @@ export function DeviceCard({ device }: { device: Device }) {
       <div className="row wrap">
         <PresenceBadge presence={d.presence} />
         {d.presence !== "offline" && <PathBadge path={d.path} />}
-        {!d.authorized && <span className="badge warn">Needs authorization</span>}
+        {!d.authorized && <span className="badge bad">Access revoked</span>}
       </div>
       <dl className="kv" style={{ margin: 0 }}>
-        <dt>Latency</dt>
+        <dt>Response time</dt>
         <dd>{d.presence === "offline" || d.latencyMs == null ? "—" : `${d.latencyMs} ms`}</dd>
         <dt>Last seen</dt>
         <dd>{d.presence === "offline" ? ago(d.lastSeen) : "now"}</dd>

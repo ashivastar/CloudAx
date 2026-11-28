@@ -1,59 +1,69 @@
 "use client";
 
 /**
- * CloudAx web state + DEMO backend.
+ * CloudAx web state — REAL data only.
  *
- * There is no coordination server or native app yet, so this module plays
- * their role: it keeps devices/folders/files/transfers in localStorage and
- * simulates transfer progress. Every mutation is a named action, so the real
- * client (HTTPS + WebSocket to connect.axaption.com, WebRTC to devices) can
- * replace the internals later without touching the UI.
+ * Every device shown here is a CloudAx native app this browser paired with.
+ * The browser talks to it through its local agent API (see ./agent.ts):
+ * device status, shared folders, file listings, uploads and downloads all
+ * come from the real device. Nothing is simulated.
  *
- * What is REAL even in demo mode: the browser's WebCrypto identity, SHA-256
- * integrity hashes of uploaded files, and downloading files you uploaded in
- * this tab. Everything about remote devices is simulated.
+ * Persisted in localStorage: paired links (agent URL + bearer token + last
+ * known device info), notifications, finished transfer history, theme.
  */
 
 import { useSyncExternalStore } from "react";
-import type {
-  ConnectionPath,
-  Device,
-  FileEntry,
-  Notice,
-  Permission,
-  Session,
-  SharedFolder,
-  SyncJob,
-  Transfer,
-} from "./protocol";
+import type { Device, FileEntry, Notice, SharedFolder, SyncJob, Transfer } from "./protocol";
+import { agent, AgentError, DEFAULT_AGENT_URL } from "./agent";
 import { joinPath, uid, validName } from "./format";
-import { sha256Hex } from "./identity";
+import { getWebIdentity, sha256Hex } from "./identity";
 
 export type Theme = "dark" | "light" | "system";
 
+export interface Link {
+  deviceId: string;
+  agentUrl: string;
+  token: string;
+  clientId: string;
+  pairedAt: number;
+  lastDevice: Device;
+}
+
+export interface DirStatus {
+  loading: boolean;
+  error?: string;
+  loadedAt?: number;
+}
+
 export interface State {
   ready: boolean;
-  session: Session | null;
+  links: Link[];
   devices: Device[];
+  /** Per device: why the last poll failed ("" when fine). */
+  deviceErrors: Record<string, string>;
   folders: SharedFolder[];
   files: FileEntry[];
+  dirs: Record<string, DirStatus>;
   transfers: Transfer[];
-  sync: SyncJob[];
+  sync: SyncJob[]; // filled once the native sync engine exists
   notices: Notice[];
   theme: Theme;
 }
 
-const KEY = "cloudax.demo.v1";
+const KEY = "cloudax.v2";
 export const THEME_KEY = "cloudax.theme";
-/** Browser uploads are for small/medium files; big transfers belong to the native apps. */
-export const WEB_UPLOAD_LIMIT = 512 * 1024 * 1024;
+/** The browser hashes the whole file in memory before sending; keep it to sizes browsers handle well. */
+export const WEB_UPLOAD_LIMIT = 1024 * 1024 * 1024;
+const POLL_MS = 5000;
 
 const EMPTY: State = {
   ready: false,
-  session: null,
+  links: [],
   devices: [],
+  deviceErrors: {},
   folders: [],
   files: [],
+  dirs: {},
   transfers: [],
   sync: [],
   notices: [],
@@ -62,155 +72,22 @@ const EMPTY: State = {
 
 let state: State = EMPTY;
 const listeners = new Set<() => void>();
-/** File contents uploaded in this tab (kept in memory only). */
-const blobs = new Map<string, Blob>();
-let ticker: ReturnType<typeof setInterval> | null = null;
-
-// ---------------------------------------------------------------- seed data
-
-function seed(): Omit<State, "ready" | "session" | "theme"> {
-  const now = Date.now();
-  const min = 60_000;
-  const devices: Device[] = [
-    {
-      id: "dev-win",
-      name: "Studio PC",
-      platform: "windows",
-      os: "Windows 11 Pro 24H2",
-      appVersion: "0.1.0",
-      presence: "online",
-      path: "lan",
-      quality: 96,
-      latencyMs: 3,
-      localIp: "192.168.1.20",
-      publicEndpoint: null,
-      lastSeen: now,
-      authorized: true,
-      fingerprint: "8F2A-11C9-7D04-E6B3-0A5F-92CE-4471-B8D0",
-      permissions: ["files.read", "files.write", "files.delete", "sync.view", "diagnostics"],
-      pairedAt: now - 20 * 24 * 60 * min,
-    },
-    {
-      id: "dev-android",
-      name: "Pixel Phone",
-      platform: "android",
-      os: "Android 16",
-      appVersion: "0.1.0",
-      presence: "online",
-      path: "hole-punched",
-      quality: 71,
-      latencyMs: 48,
-      localIp: null,
-      publicEndpoint: "[2409:40c2:1a::7f]:41641",
-      lastSeen: now,
-      authorized: true,
-      fingerprint: "C3E0-5B12-9A77-04DF-6E28-B1A4-D903-7C5E",
-      permissions: ["files.read", "files.write", "sync.view"],
-      pairedAt: now - 12 * 24 * 60 * min,
-    },
-    {
-      id: "dev-chromebox",
-      name: "HP Chromebox G3",
-      platform: "chromeos",
-      os: "ChromeOS · Debian 12 (Crostini)",
-      appVersion: "0.1.0",
-      presence: "offline",
-      path: "none",
-      quality: 0,
-      latencyMs: null,
-      localIp: "192.168.1.34",
-      publicEndpoint: null,
-      lastSeen: now - 3 * 60 * min,
-      authorized: true,
-      fingerprint: "17AB-E940-3C6D-58F1-A20E-9B7C-46D3-E185",
-      permissions: ["files.read", "sync.view", "diagnostics"],
-      pairedAt: now - 9 * 24 * 60 * min,
-    },
-    {
-      id: "dev-laptop",
-      name: "Office Laptop",
-      platform: "windows",
-      os: "Windows 10 Pro 22H2",
-      appVersion: "0.1.0",
-      presence: "online",
-      path: "relay",
-      quality: 52,
-      latencyMs: 112,
-      localIp: null,
-      publicEndpoint: "100.72.14.9 (CGNAT)",
-      lastSeen: now,
-      authorized: false,
-      fingerprint: "5D90-AA31-F27C-0E84-C6B5-1F49-83DA-27E0",
-      permissions: [],
-      pairedAt: now - 2 * min,
-    },
-  ];
-
-  const folders: SharedFolder[] = [
-    { id: "f-win-docs", deviceId: "dev-win", name: "Documents", path: "C:\\Users\\Axaption\\Documents", webAccess: true, readOnly: false },
-    { id: "f-win-proj", deviceId: "dev-win", name: "Projects", path: "D:\\Projects", webAccess: true, readOnly: false },
-    { id: "f-win-media", deviceId: "dev-win", name: "Media", path: "E:\\Media", webAccess: false, readOnly: true },
-    { id: "f-and-cam", deviceId: "dev-android", name: "Camera", path: "/storage/emulated/0/DCIM/Camera", webAccess: true, readOnly: true },
-    { id: "f-and-dl", deviceId: "dev-android", name: "Download", path: "/storage/emulated/0/Download", webAccess: true, readOnly: false },
-    { id: "f-cb-share", deviceId: "dev-chromebox", name: "Shared", path: "/home/axaption/CloudAx", webAccess: true, readOnly: false },
-  ];
-
-  const f = (folderId: string, parentPath: string, name: string, kind: "file" | "dir", size: number, ageMin: number): FileEntry => ({
-    id: uid("file-"),
-    folderId,
-    parentPath,
-    name,
-    kind,
-    size,
-    modified: now - ageMin * min,
-  });
-  const MB = 1024 * 1024;
-  const files: FileEntry[] = [
-    f("f-win-docs", "/", "Invoices", "dir", 0, 400),
-    f("f-win-docs", "/", "Contracts", "dir", 0, 9000),
-    f("f-win-docs", "/", "Axaption business plan.docx", "file", 2.4 * MB, 1200),
-    f("f-win-docs", "/", "GST return Q2.pdf", "file", 860 * 1024, 3000),
-    f("f-win-docs", "/", "notes.txt", "file", 4200, 30),
-    f("f-win-docs", "/Invoices", "INV-2026-101.pdf", "file", 220 * 1024, 400),
-    f("f-win-docs", "/Invoices", "INV-2026-102.pdf", "file", 231 * 1024, 300),
-    f("f-win-docs", "/Contracts", "Hosting agreement.pdf", "file", 1.1 * MB, 9000),
-    f("f-win-proj", "/", "CloudAx", "dir", 0, 15),
-    f("f-win-proj", "/", "website", "dir", 0, 2000),
-    f("f-win-proj", "/CloudAx", "README.md", "file", 9800, 15),
-    f("f-win-proj", "/CloudAx", "design.fig", "file", 34 * MB, 600),
-    f("f-and-cam", "/", "IMG_20261120_181203.jpg", "file", 4.2 * MB, 11000),
-    f("f-and-cam", "/", "IMG_20261124_090511.jpg", "file", 3.8 * MB, 6000),
-    f("f-and-cam", "/", "VID_20261126_201734.mp4", "file", 182 * MB, 2500),
-    f("f-and-dl", "/", "boarding-pass.pdf", "file", 140 * 1024, 900),
-    f("f-and-dl", "/", "CloudAx-0.1.0.apk", "file", 18 * MB, 60),
-    f("f-cb-share", "/", "backup-2026-11.tar.zst", "file", 1.6 * 1024 * MB, 4000),
-    f("f-cb-share", "/", "scripts", "dir", 0, 9000),
-  ];
-
-  const sync: SyncJob[] = [
-    { id: "s-docs", name: "Documents ↔ Phone", deviceIds: ["dev-win", "dev-android"], folderPath: "Documents", state: "idle", lastSync: now - 6 * min, pendingFiles: 0, conflicts: 0, totalFiles: 1284 },
-    { id: "s-proj", name: "Projects backup", deviceIds: ["dev-win", "dev-chromebox"], folderPath: "Projects", state: "error", lastSync: now - 190 * min, pendingFiles: 37, conflicts: 0, totalFiles: 9421 },
-    { id: "s-cam", name: "Camera upload", deviceIds: ["dev-android", "dev-win"], folderPath: "DCIM/Camera", state: "conflict", lastSync: now - 25 * min, pendingFiles: 2, conflicts: 2, totalFiles: 3310 },
-  ];
-
-  const notices: Notice[] = [
-    { id: uid("n-"), time: now - 2 * min, level: "warn", text: "Office Laptop requested pairing — verify its fingerprint, then authorize it.", read: false },
-    { id: uid("n-"), time: now - 25 * min, level: "warn", text: "Camera upload: 2 files changed on both devices (conflict).", read: false },
-    { id: uid("n-"), time: now - 180 * min, level: "error", text: "HP Chromebox G3 went offline. Projects backup is paused until it returns.", read: true },
-  ];
-
-  return { devices, folders, files, transfers: [], sync, notices };
-}
+const aborts = new Map<string, () => void>();
 
 // ---------------------------------------------------------------- core
 
 function persist() {
   try {
-    const { ready: _r, ...rest } = state;
-    localStorage.setItem(KEY, JSON.stringify(rest));
+    const keep = {
+      links: state.links,
+      notices: state.notices,
+      transfers: state.transfers.filter((t) => t.state === "done" || t.state === "failed" || t.state === "canceled").slice(0, 100),
+      theme: state.theme,
+    };
+    localStorage.setItem(KEY, JSON.stringify(keep));
     localStorage.setItem(THEME_KEY, state.theme);
   } catch {
-    /* storage full or disabled — keep running in memory */
+    /* storage unavailable */
   }
 }
 
@@ -222,23 +99,33 @@ function set(fn: (s: State) => Partial<State>) {
 
 function init() {
   if (state.ready || typeof window === "undefined") return;
-  let loaded: Partial<State> | null = null;
+  let saved: Partial<State> = {};
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) loaded = JSON.parse(raw);
+    saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
   } catch {
-    loaded = null;
+    saved = {};
   }
-  const base = loaded?.devices ? (loaded as State) : { ...EMPTY, ...seed() };
-  // Transfers that were running when the tab closed can't continue: their bytes lived in memory.
-  const transfers = (base.transfers ?? []).map((t) =>
-    t.state === "active" || t.state === "queued" || t.state === "hashing"
-      ? { ...t, state: "failed" as const, error: "Interrupted — the browser tab was closed", bytesPerSec: 0 }
-      : t,
-  );
-  state = { ...EMPTY, ...base, transfers, ready: true };
-  if (state.session && state.session.expiresAt < Date.now()) state.session = null;
-  ticker = setInterval(tick, 400);
+  // Old demo data from v1 is discarded on purpose.
+  try {
+    localStorage.removeItem("cloudax.demo.v1");
+  } catch {
+    /* ignore */
+  }
+  const links = (saved.links ?? []).filter((l) => l && l.token && l.agentUrl && l.lastDevice);
+  state = {
+    ...EMPTY,
+    ready: true,
+    links,
+    devices: links.map((l) => ({ ...l.lastDevice, presence: "offline" as const, latencyMs: null })),
+    notices: saved.notices ?? [],
+    transfers: saved.transfers ?? [],
+    theme: saved.theme ?? "system",
+  };
+  void pollAll();
+  setInterval(() => void pollAll(), POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void pollAll();
+  });
 }
 
 function subscribe(l: () => void) {
@@ -251,71 +138,13 @@ function getSnapshot(): State {
   return state;
 }
 
+/** `select` must return a value already in the state (no new arrays/objects), or memoize in the caller. */
 export function useStore<T>(select: (s: State) => T): T {
-  return useSyncExternalStore(
-    subscribe,
-    () => select(getSnapshot()),
-    () => select(EMPTY),
-  );
+  return useSyncExternalStore(subscribe, () => select(getSnapshot()), () => select(EMPTY));
 }
 
 export function getState(): State {
   return getSnapshot();
-}
-
-// ---------------------------------------------------------------- simulation
-
-const SPEED: Record<ConnectionPath, number> = {
-  lan: 45 * 1024 * 1024,
-  "direct-ipv6": 9 * 1024 * 1024,
-  "direct-ipv4": 8 * 1024 * 1024,
-  "hole-punched": 6 * 1024 * 1024,
-  relay: 1.5 * 1024 * 1024,
-  none: 0,
-};
-
-let lastTick = Date.now();
-let lastJitter = 0;
-
-function tick() {
-  const now = Date.now();
-  const dt = (now - lastTick) / 1000;
-  lastTick = now;
-  const hasActive = state.transfers.some((t) => t.state === "active");
-  const jitter = now - lastJitter > 5000;
-  if (!hasActive && !jitter) return;
-
-  const finished: Transfer[] = [];
-  let devices = state.devices;
-  if (jitter) {
-    lastJitter = now;
-    devices = devices.map((d) => {
-      if (d.presence === "offline" || d.latencyMs == null) return d;
-      const base = d.path === "lan" ? 3 : d.path === "relay" ? 110 : 45;
-      const latencyMs = Math.max(1, Math.round(base + (Math.random() - 0.5) * base * 0.4));
-      const quality = Math.max(5, Math.min(100, Math.round(d.quality + (Math.random() - 0.5) * 6)));
-      return { ...d, latencyMs, quality, lastSeen: now };
-    });
-  }
-
-  const transfers = state.transfers.map((t) => {
-    if (t.state !== "active") return t;
-    const dev = devices.find((d) => d.id === t.deviceId);
-    if (!dev || dev.presence === "offline") {
-      return { ...t, state: "failed" as const, bytesPerSec: 0, error: "Device went offline" };
-    }
-    const bps = SPEED[t.path] * (0.75 + Math.random() * 0.5);
-    const transferred = Math.min(t.size, t.transferred + bps * dt);
-    if (transferred >= t.size) {
-      const done = { ...t, transferred: t.size, bytesPerSec: 0, state: "done" as const, finishedAt: now };
-      finished.push(done);
-      return done;
-    }
-    return { ...t, transferred, bytesPerSec: bps };
-  });
-
-  set(() => ({ devices, transfers }));
-  finished.forEach(onTransferDone);
 }
 
 function notify(level: Notice["level"], text: string) {
@@ -325,59 +154,78 @@ function notify(level: Notice["level"], text: string) {
   }
 }
 
-function onTransferDone(t: Transfer) {
-  const dev = state.devices.find((d) => d.id === t.deviceId);
-  if (t.direction === "upload") {
-    const entry: FileEntry = {
-      id: t.fileId ?? uid("file-"),
-      folderId: t.folderId,
-      parentPath: t.parentPath,
-      name: t.fileName,
-      kind: "file",
-      size: t.size,
-      modified: Date.now(),
-      sha256: t.sha256,
-    };
+// ---------------------------------------------------------------- polling
+
+let polling = false;
+
+async function pollAll() {
+  if (polling) return;
+  polling = true;
+  try {
+    await Promise.all(state.links.map(pollOne));
+  } finally {
+    polling = false;
+  }
+}
+
+async function pollOne(link: Link) {
+  const before = state.devices.find((d) => d.id === link.deviceId);
+  const t0 = performance.now();
+  try {
+    const dev = await agent.device(link.agentUrl, link.token);
+    const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+    const device: Device = { ...dev, id: link.deviceId, presence: "online", latencyMs, lastSeen: Date.now() };
+    let folders: SharedFolder[] = [];
+    try {
+      folders = await agent.folders(link.agentUrl, link.token);
+    } catch {
+      folders = state.folders.filter((f) => f.deviceId === link.deviceId);
+    }
+    if (before && before.presence === "offline") notify("info", `${device.name} is back online.`);
     set((s) => ({
-      files: [...s.files.filter((f) => !(f.folderId === t.folderId && f.parentPath === t.parentPath && f.name === t.fileName)), entry],
+      devices: s.devices.map((d) => (d.id === link.deviceId ? device : d)),
+      deviceErrors: { ...s.deviceErrors, [link.deviceId]: "" },
+      links: s.links.map((l) => (l.deviceId === link.deviceId ? { ...l, lastDevice: device } : l)),
+      folders: [...s.folders.filter((f) => f.deviceId !== link.deviceId), ...folders.map((f) => ({ ...f, deviceId: link.deviceId }))],
     }));
-    notify("info", `Uploaded ${t.fileName} to ${dev?.name ?? "device"}.`);
-  } else {
-    const blob =
-      (t.fileId && blobs.get(t.fileId)) ||
-      new Blob(
-        [
-          `CloudAx demo download\n\nFile: ${t.fileName}\nFrom: ${dev?.name}\n\n` +
-            "This is placeholder content. In the real product the bytes come from the\n" +
-            "CloudAx native app on that device over an end-to-end encrypted connection.\n",
-        ],
-        { type: "text/plain" },
-      );
-    const real = !!(t.fileId && blobs.get(t.fileId));
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = real ? t.fileName : `${t.fileName}.demo.txt`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    notify("info", `Downloaded ${t.fileName} from ${dev?.name ?? "device"}.`);
+  } catch (e) {
+    const err = e as AgentError;
+    const revoked = err.status === 401;
+    if (before && before.presence !== "offline" && !revoked) notify("warn", `${before.name} went offline.`);
+    if (revoked && before?.authorized) notify("error", `${before.name} revoked this browser's access.`);
+    set((s) => ({
+      devices: s.devices.map((d) =>
+        d.id === link.deviceId
+          ? { ...d, presence: revoked ? "online" : "offline", latencyMs: null, authorized: !revoked, permissions: revoked ? [] : d.permissions }
+          : d,
+      ),
+      deviceErrors: { ...s.deviceErrors, [link.deviceId]: revoked ? "This device revoked access. Remove it and pair again." : err.message },
+    }));
   }
 }
 
 // ---------------------------------------------------------------- helpers
 
-export function can(device: Device | undefined, p: Permission): boolean {
+export function can(device: Device | undefined, p: Device["permissions"][number]): boolean {
   return !!device && device.authorized && device.permissions.includes(p);
 }
 
-function deviceOf(deviceId: string) {
-  return state.devices.find((d) => d.id === deviceId);
+export const dirKey = (folderId: string, path: string) => `${folderId}|${path}`;
+
+function ctx(folderId: string) {
+  const folder = state.folders.find((f) => f.id === folderId);
+  if (!folder) throw new Error("Shared folder not found");
+  const link = state.links.find((l) => l.deviceId === folder.deviceId);
+  if (!link) throw new Error("Device is not paired");
+  const device = state.devices.find((d) => d.id === folder.deviceId);
+  if (device?.presence === "offline") throw new Error(`${device.name} is offline. Start the CloudAx app on it.`);
+  return { folder, link, device };
 }
 
-function assertReachable(device: Device | undefined) {
-  if (!device) throw new Error("Device not found");
-  if (!device.authorized) throw new Error("This device is not authorized yet");
-  if (device.presence === "offline")
-    throw new Error(`${device.name} is offline. The CloudAx app must be running on it to access its files.`);
+function entryById(fileId: string) {
+  const e = state.files.find((f) => f.id === fileId);
+  if (!e) throw new Error("File not found — refresh the folder");
+  return e;
 }
 
 function updateTransfer(id: string, patch: Partial<Transfer>) {
@@ -387,282 +235,209 @@ function updateTransfer(id: string, patch: Partial<Transfer>) {
 // ---------------------------------------------------------------- actions
 
 export const actions = {
-  // --- auth (demo: no server yet)
-  loginDemo(name: string, email: string) {
-    const now = Date.now();
-    set(() => ({
-      session: {
-        user: { name: name || "Axaption", email: email || "owner@axaption.com" },
-        webDeviceId: uid("web-"),
-        issuedAt: now,
-        expiresAt: now + 12 * 60 * 60 * 1000,
-      },
-    }));
-  },
-  logout() {
-    set(() => ({ session: null }));
-  },
-  resetDemo() {
-    blobs.clear();
-    set((s) => ({ ...seed(), session: s.session }));
-  },
   setTheme(theme: Theme) {
     set(() => ({ theme }));
   },
+  refresh() {
+    void pollAll();
+  },
 
-  // --- devices
-  renameDevice(id: string, name: string) {
-    const err = validName(name);
-    if (err) throw new Error(err);
-    set((s) => ({ devices: s.devices.map((d) => (d.id === id ? { ...d, name: name.trim() } : d)) }));
+  // --- pairing
+  async probe(agentUrl: string) {
+    return agent.info(agentUrl.replace(/\/+$/, ""));
   },
-  authorizeDevice(id: string) {
-    set((s) => ({
-      devices: s.devices.map((d) => (d.id === id ? { ...d, authorized: true, permissions: ["files.read", "sync.view"] } : d)),
-    }));
-    notify("info", `${deviceOf(id)?.name} authorized with read-only access.`);
-  },
-  revokeDevice(id: string) {
-    const name = deviceOf(id)?.name;
-    set((s) => ({
-      devices: s.devices.filter((d) => d.id !== id),
-      folders: s.folders.filter((f) => f.deviceId !== id),
-      files: s.files.filter((f) => s.folders.find((fo) => fo.id === f.folderId)?.deviceId !== id),
-      transfers: s.transfers.map((t) => (t.deviceId === id && t.state === "active" ? { ...t, state: "canceled" as const } : t)),
-      sync: s.sync.map((j) => ({ ...j, deviceIds: j.deviceIds.filter((d) => d !== id) })).filter((j) => j.deviceIds.length > 1),
-    }));
-    notify("warn", `${name} was revoked. Its keys are no longer trusted.`);
-  },
-  setPermission(id: string, p: Permission, on: boolean) {
-    set((s) => ({
-      devices: s.devices.map((d) =>
-        d.id === id
-          ? { ...d, permissions: on ? Array.from(new Set([...d.permissions, p])) : d.permissions.filter((x) => x !== p) }
-          : d,
-      ),
-    }));
-  },
-  /** Demo: pairing code typed in the browser, as shown by a native app. */
-  pairWithCode(code: string, name: string) {
+  async pair(agentUrl: string, code: string) {
+    const base = agentUrl.replace(/\/+$/, "");
     const clean = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (clean.length !== 8) throw new Error("Pairing codes have 8 characters, like K7QD-29XF");
-    const fp = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0").toUpperCase())
-      .join("")
-      .match(/.{4}/g)!
-      .join("-");
-    const device: Device = {
-      id: uid("dev-"),
-      name: name.trim() || "New device",
-      platform: "windows",
-      os: "Pending first report",
-      appVersion: "0.1.0",
-      presence: "online",
-      path: "hole-punched",
-      quality: 64,
-      latencyMs: 40,
-      localIp: null,
-      publicEndpoint: null,
-      lastSeen: Date.now(),
-      authorized: false,
-      fingerprint: fp,
-      permissions: [],
-      pairedAt: Date.now(),
-    };
-    set((s) => ({ devices: [...s.devices, device] }));
-    notify("info", `Paired with ${device.name}. Compare the fingerprint, then authorize it.`);
+    const me = await getWebIdentity();
+    const ua = navigator.userAgent;
+    const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "Browser";
+    const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /CrOS/.test(ua) ? "ChromeOS" : /Mac/.test(ua) ? "macOS" : "Linux";
+    const r = await agent.pair(base, { code: clean, name: `${browser} on ${os} (web panel)`, fingerprint: me.fingerprint });
+    const device: Device = { ...r.device, presence: "online", lastSeen: Date.now() };
+    const link: Link = { deviceId: device.id, agentUrl: base, token: r.token, clientId: r.clientId, pairedAt: Date.now(), lastDevice: device };
+    set((s) => ({
+      links: [...s.links.filter((l) => l.deviceId !== device.id), link],
+      devices: [...s.devices.filter((d) => d.id !== device.id), device],
+    }));
+    notify("info", `Paired with ${device.name}. This browser has read-only access until you allow more on that device.`);
+    void pollOne(link);
     return device;
   },
-
-  // --- shared folders
-  setWebAccess(folderId: string, on: boolean) {
-    set((s) => ({ folders: s.folders.map((f) => (f.id === folderId ? { ...f, webAccess: on } : f)) }));
+  async forgetDevice(deviceId: string) {
+    const link = state.links.find((l) => l.deviceId === deviceId);
+    if (link) {
+      try {
+        await agent.unpair(link.agentUrl, link.token);
+      } catch {
+        /* device offline or already revoked — forget locally anyway */
+      }
+    }
+    const name = state.devices.find((d) => d.id === deviceId)?.name ?? "Device";
+    set((s) => {
+      const folderIds = new Set(s.folders.filter((f) => f.deviceId === deviceId).map((f) => f.id));
+      return {
+        links: s.links.filter((l) => l.deviceId !== deviceId),
+        devices: s.devices.filter((d) => d.id !== deviceId),
+        folders: s.folders.filter((f) => f.deviceId !== deviceId),
+        files: s.files.filter((f) => !folderIds.has(f.folderId)),
+      };
+    });
+    notify("info", `${name} removed from this browser.`);
   },
 
   // --- files
-  createFolder(folderId: string, parentPath: string, name: string) {
-    const folder = state.folders.find((f) => f.id === folderId);
-    const device = deviceOf(folder?.deviceId ?? "");
-    assertReachable(device);
-    if (!can(device, "files.write") || folder?.readOnly) throw new Error("You don't have write access here");
+  async loadDir(folderId: string, path: string) {
+    const key = dirKey(folderId, path);
+    set((s) => ({ dirs: { ...s.dirs, [key]: { ...s.dirs[key], loading: true, error: undefined } } }));
+    try {
+      const { link } = ctx(folderId);
+      const list = await agent.list(link.agentUrl, link.token, folderId, path);
+      set((s) => ({
+        files: [...s.files.filter((f) => !(f.folderId === folderId && f.parentPath === path)), ...list],
+        dirs: { ...s.dirs, [key]: { loading: false, loadedAt: Date.now() } },
+      }));
+    } catch (e) {
+      set((s) => ({ dirs: { ...s.dirs, [key]: { ...s.dirs[key], loading: false, error: (e as Error).message } } }));
+    }
+  },
+  async createFolder(folderId: string, parentPath: string, name: string) {
     const err = validName(name);
     if (err) throw new Error(err);
-    if (state.files.some((f) => f.folderId === folderId && f.parentPath === parentPath && f.name === name.trim()))
-      throw new Error("Something with that name already exists");
-    set((s) => ({
-      files: [...s.files, { id: uid("file-"), folderId, parentPath, name: name.trim(), kind: "dir", size: 0, modified: Date.now() }],
-    }));
+    const { link } = ctx(folderId);
+    await agent.mkdir(link.agentUrl, link.token, folderId, parentPath, name.trim());
+    await actions.loadDir(folderId, parentPath);
   },
-  renameEntry(fileId: string, name: string) {
-    const entry = state.files.find((f) => f.id === fileId);
-    if (!entry) throw new Error("File not found");
-    const folder = state.folders.find((f) => f.id === entry.folderId);
-    const device = deviceOf(folder?.deviceId ?? "");
-    assertReachable(device);
-    if (!can(device, "files.write") || folder?.readOnly) throw new Error("You don't have write access here");
+  async renameEntry(fileId: string, name: string) {
     const err = validName(name);
     if (err) throw new Error(err);
-    const n = name.trim();
-    if (state.files.some((f) => f.id !== fileId && f.folderId === entry.folderId && f.parentPath === entry.parentPath && f.name === n))
-      throw new Error("Something with that name already exists");
-    const oldPath = joinPath(entry.parentPath, entry.name);
-    const newPath = joinPath(entry.parentPath, n);
-    set((s) => ({
-      files: s.files.map((f) => {
-        if (f.id === fileId) return { ...f, name: n, modified: Date.now() };
-        if (entry.kind === "dir" && f.folderId === entry.folderId && (f.parentPath === oldPath || f.parentPath.startsWith(oldPath + "/")))
-          return { ...f, parentPath: newPath + f.parentPath.slice(oldPath.length) };
-        return f;
-      }),
-    }));
+    const e = entryById(fileId);
+    const { link } = ctx(e.folderId);
+    await agent.rename(link.agentUrl, link.token, e.folderId, joinPath(e.parentPath, e.name), name.trim());
+    await actions.loadDir(e.folderId, e.parentPath);
   },
-  moveEntry(fileId: string, targetParent: string) {
-    const entry = state.files.find((f) => f.id === fileId);
-    if (!entry) throw new Error("File not found");
-    const folder = state.folders.find((f) => f.id === entry.folderId);
-    const device = deviceOf(folder?.deviceId ?? "");
-    assertReachable(device);
-    if (!can(device, "files.write") || folder?.readOnly) throw new Error("You don't have write access here");
-    const oldPath = joinPath(entry.parentPath, entry.name);
-    if (entry.kind === "dir" && (targetParent === oldPath || targetParent.startsWith(oldPath + "/")))
-      throw new Error("A folder can't be moved into itself");
-    if (state.files.some((f) => f.folderId === entry.folderId && f.parentPath === targetParent && f.name === entry.name))
-      throw new Error("The destination already has an item with that name");
-    const newPath = joinPath(targetParent, entry.name);
-    set((s) => ({
-      files: s.files.map((f) => {
-        if (f.id === fileId) return { ...f, parentPath: targetParent };
-        if (entry.kind === "dir" && f.folderId === entry.folderId && (f.parentPath === oldPath || f.parentPath.startsWith(oldPath + "/")))
-          return { ...f, parentPath: newPath + f.parentPath.slice(oldPath.length) };
-        return f;
-      }),
-    }));
+  async moveEntry(fileId: string, targetParent: string) {
+    const e = entryById(fileId);
+    const { link } = ctx(e.folderId);
+    await agent.move(link.agentUrl, link.token, e.folderId, joinPath(e.parentPath, e.name), targetParent);
+    await Promise.all([actions.loadDir(e.folderId, e.parentPath), actions.loadDir(e.folderId, targetParent)]);
   },
-  deleteEntry(fileId: string) {
-    const entry = state.files.find((f) => f.id === fileId);
-    if (!entry) return;
-    const folder = state.folders.find((f) => f.id === entry.folderId);
-    const device = deviceOf(folder?.deviceId ?? "");
-    assertReachable(device);
-    if (!can(device, "files.delete") || folder?.readOnly) throw new Error("You don't have delete permission here");
-    const p = joinPath(entry.parentPath, entry.name);
-    set((s) => ({
-      files: s.files.filter(
-        (f) => f.id !== fileId && !(f.folderId === entry.folderId && (f.parentPath === p || f.parentPath.startsWith(p + "/"))),
-      ),
-    }));
-    blobs.delete(fileId);
+  async deleteEntry(fileId: string) {
+    const e = entryById(fileId);
+    const { link } = ctx(e.folderId);
+    await agent.remove(link.agentUrl, link.token, e.folderId, joinPath(e.parentPath, e.name));
+    await actions.loadDir(e.folderId, e.parentPath);
   },
 
   // --- transfers
   async upload(folderId: string, parentPath: string, file: File) {
-    const folder = state.folders.find((f) => f.id === folderId);
-    const device = deviceOf(folder?.deviceId ?? "");
-    assertReachable(device);
-    if (!can(device, "files.write") || folder?.readOnly) throw new Error("You don't have write access here");
-    if (file.size > WEB_UPLOAD_LIMIT)
-      throw new Error(`${file.name} is larger than 512 MB. Use the CloudAx native app for large transfers.`);
-    const fileId = uid("file-");
+    const { link, device, folder } = ctx(folderId);
+    if (!can(device, "files.write")) throw new Error(`Uploading isn't allowed yet. Allow "Upload & edit" for this browser in the CloudAx app on ${device?.name}.`);
+    if (folder.readOnly) throw new Error("This folder is read-only");
+    if (file.size > WEB_UPLOAD_LIMIT) throw new Error(`${file.name} is larger than 1 GB. Use the CloudAx app for large files.`);
+    const nameErr = validName(file.name);
+    if (nameErr) throw new Error(`${file.name}: ${nameErr}`);
     const t: Transfer = {
       id: uid("tr-"),
       direction: "upload",
-      deviceId: device!.id,
+      deviceId: link.deviceId,
       folderId,
       parentPath,
       fileName: file.name,
-      fileId,
       size: file.size,
       transferred: 0,
       bytesPerSec: 0,
       state: "hashing",
-      path: device!.path,
+      path: device?.path ?? "lan",
       startedAt: Date.now(),
     };
     set((s) => ({ transfers: [t, ...s.transfers] }));
+    let sha256: string;
     try {
-      const sha256 = await sha256Hex(file);
-      blobs.set(fileId, file);
-      const cur = state.transfers.find((x) => x.id === t.id);
-      if (cur?.state === "hashing") updateTransfer(t.id, { sha256, state: "active" });
+      sha256 = await sha256Hex(file);
     } catch (e) {
-      updateTransfer(t.id, { state: "failed", error: `Could not read file: ${(e as Error).message}` });
+      updateTransfer(t.id, { state: "failed", error: `Could not read the file: ${(e as Error).message}` });
+      return;
+    }
+    if (state.transfers.find((x) => x.id === t.id)?.state === "canceled") return;
+    updateTransfer(t.id, { state: "active", sha256 });
+    let lastAt = performance.now(),
+      lastBytes = 0;
+    const job = agent.upload(link.agentUrl, link.token, { folder: folderId, path: parentPath, name: file.name, sha256 }, file, (sent) => {
+      const now = performance.now();
+      if (now - lastAt > 300) {
+        const bps = ((sent - lastBytes) * 1000) / (now - lastAt);
+        lastAt = now;
+        lastBytes = sent;
+        updateTransfer(t.id, { transferred: sent, bytesPerSec: bps });
+      }
+    });
+    aborts.set(t.id, job.abort);
+    try {
+      const r = await job.done;
+      updateTransfer(t.id, { state: "done", transferred: file.size, bytesPerSec: 0, finishedAt: Date.now(), sha256: r.sha256 || sha256 });
+      notify("info", `Uploaded ${file.name} to ${device?.name}. Integrity verified by the device.`);
+      void actions.loadDir(folderId, parentPath);
+    } catch (e) {
+      const err = e as AgentError;
+      if (err.status === -1) updateTransfer(t.id, { state: "canceled", bytesPerSec: 0 });
+      else {
+        updateTransfer(t.id, { state: "failed", bytesPerSec: 0, error: err.message });
+        notify("error", `Upload of ${file.name} failed: ${err.message}`);
+      }
+    } finally {
+      aborts.delete(t.id);
     }
   },
-  download(fileId: string) {
-    const entry = state.files.find((f) => f.id === fileId);
-    if (!entry || entry.kind !== "file") throw new Error("Only files can be downloaded");
-    const folder = state.folders.find((f) => f.id === entry.folderId);
-    const device = deviceOf(folder?.deviceId ?? "");
-    assertReachable(device);
+  /** Gets a short-lived download link from the device and hands it to the browser's download manager. */
+  async download(fileId: string) {
+    const e = entryById(fileId);
+    if (e.kind !== "file") throw new Error("Only files can be downloaded");
+    const { link, device } = ctx(e.folderId);
     if (!can(device, "files.read")) throw new Error("You don't have read access here");
+    const { url } = await agent.ticket(link.agentUrl, link.token, e.folderId, joinPath(e.parentPath, e.name));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = e.name;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
     const t: Transfer = {
       id: uid("tr-"),
       direction: "download",
-      deviceId: device!.id,
-      folderId: entry.folderId,
-      parentPath: entry.parentPath,
-      fileName: entry.name,
+      deviceId: link.deviceId,
+      folderId: e.folderId,
+      parentPath: e.parentPath,
+      fileName: e.name,
       fileId,
-      size: blobs.get(fileId)?.size ?? entry.size,
-      transferred: 0,
+      size: e.size,
+      transferred: e.size,
       bytesPerSec: 0,
-      state: "active",
-      path: device!.path,
+      state: "done",
+      path: device?.path ?? "lan",
       startedAt: Date.now(),
-      sha256: entry.sha256,
+      finishedAt: Date.now(),
     };
     set((s) => ({ transfers: [t, ...s.transfers] }));
   },
-  pauseTransfer(id: string) {
-    updateTransfer(id, { state: "paused", bytesPerSec: 0 });
-  },
-  resumeTransfer(id: string) {
-    const t = state.transfers.find((x) => x.id === id);
-    if (!t) return;
-    if (t.state === "failed" && t.direction === "upload" && !(t.fileId && blobs.has(t.fileId))) {
-      throw new Error("The original file is no longer in this tab. Choose it again to re-upload.");
-    }
-    assertReachable(deviceOf(t.deviceId));
-    // Resume continues from the last confirmed byte offset.
-    updateTransfer(id, { state: "active", error: undefined, path: deviceOf(t.deviceId)!.path });
-  },
   cancelTransfer(id: string) {
-    updateTransfer(id, { state: "canceled", bytesPerSec: 0 });
+    const abort = aborts.get(id);
+    if (abort) abort();
+    else updateTransfer(id, { state: "canceled", bytesPerSec: 0 });
   },
   clearFinishedTransfers() {
     set((s) => ({ transfers: s.transfers.filter((t) => !["done", "canceled", "failed"].includes(t.state)) }));
-  },
-
-  // --- sync (status only; the engine runs in the native apps)
-  toggleSyncPause(id: string) {
-    set((s) => ({
-      sync: s.sync.map((j) => (j.id === id ? { ...j, state: j.state === "paused" ? "idle" : "paused" } : j)),
-    }));
-  },
-  resolveConflictsKeepBoth(id: string) {
-    set((s) => ({
-      sync: s.sync.map((j) =>
-        j.id === id ? { ...j, state: "idle", conflicts: 0, pendingFiles: 0, lastSync: Date.now(), totalFiles: j.totalFiles + j.conflicts } : j,
-      ),
-    }));
-    notify("info", "Conflicts resolved: both versions were kept (renamed with device suffix).");
-  },
-  retrySync(id: string) {
-    const job = state.sync.find((j) => j.id === id);
-    if (!job) return;
-    const offline = job.deviceIds.map(deviceOf).filter((d) => !d || d.presence === "offline");
-    if (offline.length) throw new Error(`${offline.map((d) => d?.name ?? "A device").join(", ")} is offline — sync will resume automatically when it reconnects.`);
-    set((s) => ({ sync: s.sync.map((j) => (j.id === id ? { ...j, state: "syncing" } : j)) }));
-    setTimeout(() => {
-      set((s) => ({ sync: s.sync.map((j) => (j.id === id ? { ...j, state: "idle", pendingFiles: 0, lastSync: Date.now() } : j)) }));
-    }, 2500);
   },
 
   // --- notices
   markNoticesRead() {
     set((s) => ({ notices: s.notices.map((n) => ({ ...n, read: true })) }));
   },
+  clearNotices() {
+    set(() => ({ notices: [] }));
+  },
 };
 
-export function stopTicker() {
-  if (ticker) clearInterval(ticker);
-}
+export { DEFAULT_AGENT_URL };

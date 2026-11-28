@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { actions, useStore } from "@/lib/store";
 import { Icon, type IconName } from "@/components/Icon";
 import { LogoMark } from "@/components/Logo";
@@ -20,18 +20,14 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const router = useRouter();
   const pathname = usePathname();
   const ready = useStore((s) => s.ready);
-  const session = useStore((s) => s.session);
   const transfers = useStore((s) => s.transfers);
+  const devices = useStore((s) => s.devices);
   const active = useMemo(() => transfers.filter((t) => t.state === "active" || t.state === "hashing").length, [transfers]);
+  const online = devices.filter((d) => d.presence !== "offline").length;
 
-  useEffect(() => {
-    if (ready && !session) router.replace("/login");
-  }, [ready, session, router]);
-
-  if (!ready || !session) return <div className="loader">Loading CloudAx…</div>;
+  if (!ready) return <div className="loader">Loading CloudAx…</div>;
 
   return (
     <div className="shell">
@@ -53,13 +49,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <div className="ellipsis" style={{ color: "var(--text-2)", fontWeight: 600 }}>{session.user.name}</div>
-          <div className="ellipsis">{session.user.email}</div>
+          <div className="row" style={{ gap: 8, color: "var(--text-2)", fontWeight: 600 }}>
+            <span className={`dot ${online ? "online" : "offline"}`} />
+            {devices.length === 0 ? "No devices paired" : `${online} of ${devices.length} online`}
+          </div>
+          <div className="ellipsis">Local mode · this browser</div>
         </div>
       </aside>
       <div className="main">
         <header className="topbar">
-          <span className="demo-pill" title="No coordination server yet — data is simulated in this browser">Demo mode</span>
+          <span className="small faint">Live data from your paired devices</span>
           <div className="grow" />
           <Notifications />
           <ThemeButton />

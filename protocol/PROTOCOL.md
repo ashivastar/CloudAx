@@ -76,3 +76,43 @@ Rules enforced **on the device**, not just in the UI:
 - Paths are resolved inside a shared folder root; `..`, absolute paths and symlinks out of the root are rejected.
 - Every op checks the caller's `Permission` list for that device.
 - Resume = restart `fs.get` / `fs.put` at the last acknowledged `offset`.
+
+## 6. Local agent API (implemented in the Windows app)
+
+Served by each native app on **`http://127.0.0.1:47100`** (loopback only). This is how the web panel
+reaches a device on the same machine today. All bodies are JSON unless noted.
+
+Guards on every request:
+- `Host` must be `127.0.0.1:47100`, `localhost:47100` or `[::1]:47100` (blocks DNS-rebinding).
+- `Origin`, when present, must be `http://localhost:3000`, `http://127.0.0.1:3000`, `https://connect.axaption.com`
+  or the configured web panel URL. Preflight answers include `Access-Control-Allow-Private-Network: true`.
+- Authenticated routes need `Authorization: Bearer <token>`. The device stores only SHA-256(token).
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/v1/info` | — | `{ service, protocol, id, name, platform, appVersion, fingerprint }` |
+| POST | `/api/v1/pair` | — | `{ code, name, fingerprint }` → `201 { token, clientId, device }`. Code: 8 chars, 5 min, single use, 5 tries. |
+| GET | `/api/v1/device` | ✓ | `Device` record (+ `uptimeMs`) with this client's `permissions` |
+| GET | `/api/v1/folders` | ✓ | `SharedFolder[]` with web access on |
+| GET | `/api/v1/fs/list?folder&path` | files.read | `FileEntry[]`; `id` = `folderId:/path` |
+| POST | `/api/v1/fs/ticket` | files.read | `{ folder, path }` → `{ url }`: download link valid 60 s |
+| GET | `/api/v1/fs/download?ticket` | ticket | File bytes; supports `Range` (206) for resume |
+| PUT | `/api/v1/fs/upload?folder&path&name&sha256[&overwrite=1]` | files.write | Raw body streamed to `<name>.cloudax-part`, SHA-256 checked (422 on mismatch), then renamed. 409 if it exists. |
+| POST | `/api/v1/fs/mkdir` | files.write | `{ folder, path, name }` |
+| POST | `/api/v1/fs/rename` | files.write | `{ folder, path, name }` |
+| POST | `/api/v1/fs/move` | files.write | `{ folder, path, target }` |
+| POST | `/api/v1/fs/delete` | files.delete | `{ folder, path }` → Recycle Bin |
+| GET | `/api/v1/peers` | ✓ | Devices seen by LAN discovery |
+| POST | `/api/v1/unpair` | ✓ | Client removes its own pairing |
+
+Errors: `{ "error": "<human readable>" }` with 400/401/403/404/409/413/422/423/507.
+
+## 7. LAN discovery (implemented in the Windows app)
+
+UDP multicast group `239.255.67.88`, port `47101`, TTL 1. Every 5 s each device sends:
+
+```json
+{ "cloudax": 1, "id": "dev-…", "name": "…", "platform": "windows", "appVersion": "0.1.0", "fingerprint": "…", "port": 47100 }
+```
+
+Peers not heard from for 20 s are dropped. An announcement is information only; it never grants access.

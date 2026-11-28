@@ -1,0 +1,90 @@
+#pragma once
+#include "Platform.h"
+
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "Config.h"
+#include "Identity.h"
+#include "SysInfo.h"
+
+namespace cx {
+
+constexpr UINT WM_APP_REFRESH = WM_APP + 1;
+constexpr UINT WM_APP_TRAY = WM_APP + 2;
+
+struct Peer {
+  std::string id, name, platform, fingerprint, ip, appVersion;
+  int port = 0;
+  int64_t lastSeen = 0;
+};
+
+struct LogLine {
+  int64_t time;
+  int level;  // 0 info, 1 warn, 2 error
+  std::wstring text;
+};
+
+struct PairingCode {
+  std::string code;
+  int64_t expiresAt = 0;
+  int attempts = 0;
+};
+
+/** Process-wide state shared by the UI thread, the HTTP server and discovery. */
+class App {
+ public:
+  static App& I();
+
+  bool Init(std::wstring& error);
+  void Shutdown();
+
+  // --- configuration (guarded by mu)
+  std::mutex mu;
+  Config cfg;
+  void SaveLocked();  // call with mu held
+
+  Identity identity;
+  SysInfo sys;
+  int64_t startedAt = 0;
+  bool agentRunning = false;
+  std::string agentError;
+
+  // --- pairing (guarded by mu)
+  PairingCode pairing;
+  std::string NewPairingCode();
+  void CancelPairing();
+  /** Returns the new client + bearer token, or nullopt with an error message. */
+  std::optional<std::pair<Client, std::string>> CompletePairing(const std::string& code, const std::string& name,
+                                                                const std::string& fingerprint, std::string& error);
+
+  // --- peers found on the LAN (guarded by mu)
+  std::vector<Peer> peers;
+
+  // --- activity log (guarded by logMu)
+  std::mutex logMu;
+  std::deque<LogLine> logs;
+  void Log(int level, const std::wstring& text);
+
+  // --- counters
+  std::atomic<uint64_t> bytesIn{0}, bytesOut{0};
+  std::atomic<int> activeTransfers{0};
+
+  // --- UI notification
+  HWND hwnd = nullptr;
+  std::atomic<bool> refreshPending{false};
+  void Notify();
+
+  // --- start with Windows (unpackaged builds only)
+  static bool SetRunAtStartup(bool on);
+
+ private:
+  App() = default;
+};
+
+}  // namespace cx

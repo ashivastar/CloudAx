@@ -36,7 +36,7 @@ function browserChecks(): Check[] {
     : Notification.permission === "granted"
       ? { label: "Notifications", level: "ok", detail: "Allowed" }
       : { label: "Notifications", level: "warn", detail: `Permission: ${Notification.permission} (enable in Settings)` });
-  c.push({ label: "Coordination server", level: "warn", detail: "Not deployed yet — running in demo mode (connect.axaption.com)" });
+  c.push({ label: "Coordination server", level: "warn", detail: "Not deployed yet — internet connections between devices come later" });
   return c;
 }
 
@@ -150,14 +150,15 @@ export default function DiagnosticsPage() {
         </div>
 
         <section className="card">
-          <div className="card-head"><h2>Device reachability</h2><span className="small faint">Simulated in demo mode</span></div>
+          <div className="card-head"><h2>Device reachability</h2><span className="small faint">Live · checked every 5 s</span></div>
+          {devices.length === 0 && <p className="small faint" style={{ margin: 0 }}>No paired devices yet.</p>}
           {devices.map((d) => (
             <div key={d.id} className="perm-row">
               <PlatformIcon device={d} size={18} />
               <div className="grow">
                 <div style={{ fontWeight: 600 }}>{d.name}</div>
                 <div className="small faint">
-                  {d.presence === "offline" ? "Offline — no route" : `${PATH_LABEL[d.path]} · ${d.latencyMs} ms`}
+                  {d.presence === "offline" ? "Offline — CloudAx app not reachable" : `${PATH_LABEL[d.path]} · ${d.latencyMs ?? "—"} ms`}
                   {d.publicEndpoint && ` · ${d.publicEndpoint}`}
                 </div>
               </div>

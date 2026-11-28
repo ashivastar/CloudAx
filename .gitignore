@@ -3,3 +3,5 @@ node_modules/
 *.tsbuildinfo
 .env*.local
 .claude/settings.local.json
+windows/build/
+__pycache__/

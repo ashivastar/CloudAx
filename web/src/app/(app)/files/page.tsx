@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { actions, can, useStore, WEB_UPLOAD_LIMIT } from "@/lib/store";
+import { actions, can, dirKey, useStore, WEB_UPLOAD_LIMIT } from "@/lib/store";
 import type { FileEntry } from "@/lib/protocol";
 import { ago, bytes, joinPath } from "@/lib/format";
 import { Icon } from "@/components/Icon";
@@ -24,14 +24,16 @@ function Files() {
   const devices = useStore((s) => s.devices);
   const folders = useStore((s) => s.folders);
   const files = useStore((s) => s.files);
+  const dirs = useStore((s) => s.dirs);
 
-  const usable = useMemo(() => devices.filter((d) => d.authorized && can(d, "files.read")), [devices]);
+  const usable = useMemo(() => devices.filter((d) => d.authorized), [devices]);
   const deviceId = params.get("device") ?? usable[0]?.id ?? "";
   const device = devices.find((d) => d.id === deviceId);
-  const webFolders = useMemo(() => folders.filter((f) => f.deviceId === deviceId && f.webAccess), [folders, deviceId]);
+  const webFolders = useMemo(() => folders.filter((f) => f.deviceId === deviceId), [folders, deviceId]);
   const folderId = params.get("folder") ?? webFolders[0]?.id ?? "";
   const folder = webFolders.find((f) => f.id === folderId);
   const path = params.get("path") ?? "/";
+  const status = dirs[dirKey(folderId, path)];
 
   const [over, setOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -46,15 +48,12 @@ function Files() {
     router.push(`/files?${q.toString()}`);
   };
 
-  // If the current path vanished (renamed/deleted folder), go back to root.
+  const online = device?.presence !== "offline";
+  // Load the listing whenever the folder/path changes or the device comes back.
   useEffect(() => {
-    if (!folder || path === "/") return;
-    const parts = path.split("/").filter(Boolean);
-    const name = parts.pop()!;
-    const parent = parts.length ? "/" + parts.join("/") : "/";
-    if (!files.some((f) => f.folderId === folder.id && f.parentPath === parent && f.name === name && f.kind === "dir")) go({ path: "/" });
+    if (folder && online && can(device, "files.read")) void actions.loadDir(folder.id, path);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [files, folder, path]);
+  }, [folder?.id, path, online]);
 
   const entries = useMemo(
     () =>
@@ -64,15 +63,15 @@ function Files() {
     [files, folderId, path],
   );
 
-  const offline = device?.presence === "offline";
-  const canWrite = !!folder && !folder.readOnly && can(device, "files.write") && !offline;
-  const canDelete = !!folder && !folder.readOnly && can(device, "files.delete") && !offline;
+  const canRead = can(device, "files.read") && online;
+  const canWrite = !!folder && !folder.readOnly && can(device, "files.write") && online;
+  const canDelete = !!folder && !folder.readOnly && can(device, "files.delete") && online;
 
   function uploadFiles(list: FileList | File[] | null) {
     if (!list || !folder) return;
     const arr = Array.from(list);
     arr.forEach((file) => run(() => actions.upload(folder.id, path, file)));
-    if (arr.length) run(() => {}, `${arr.length} file${arr.length > 1 ? "s" : ""} queued — see Transfers`);
+    if (arr.length) run(() => {}, `${arr.length} file${arr.length > 1 ? "s" : ""} uploading — see Transfers`);
   }
 
   function newFolder() {
@@ -86,17 +85,17 @@ function Files() {
   }
 
   function move(e: FileEntry) {
-    const dirs = ["/", ...files.filter((f) => f.folderId === folderId && f.kind === "dir").map((f) => joinPath(f.parentPath, f.name))];
-    const dest = prompt(`Move "${e.name}" to which folder?\n\nAvailable:\n${dirs.join("\n")}`, path);
+    const dirsHere = files.filter((f) => f.folderId === folderId && f.kind === "dir" && f.id !== e.id).map((f) => joinPath(f.parentPath, f.name));
+    const known = Array.from(new Set(["/", ...dirsHere])).sort();
+    const dest = prompt(`Move "${e.name}" to which folder? (path inside ${folder?.name})\n\nFolders opened so far:\n${known.join("\n")}`, path);
     if (dest == null) return;
-    const clean = dest.trim() === "" ? "/" : dest.trim().replace(/\/+$/, "") || "/";
-    if (!dirs.includes(clean)) return run(() => { throw new Error(`No folder named ${clean}`); });
+    const clean = ("/" + dest.trim().replace(/^\/+|\/+$/g, "")).replace(/\/+/g, "/");
     if (clean !== e.parentPath) run(() => actions.moveEntry(e.id, clean), `Moved to ${clean}`);
   }
 
   function remove(e: FileEntry) {
-    if (confirm(`Delete "${e.name}"${e.kind === "dir" ? " and everything inside it" : ""} from ${device?.name}?`))
-      run(() => actions.deleteEntry(e.id), "Deleted");
+    if (confirm(`Delete "${e.name}"${e.kind === "dir" ? " and everything inside it" : ""} on ${device?.name}?\n\nIt goes to that PC's Recycle Bin.`))
+      run(() => actions.deleteEntry(e.id), "Moved to Recycle Bin");
   }
 
   if (usable.length === 0) {
@@ -104,9 +103,9 @@ function Files() {
       <>
         <PageHeader title="Files" />
         <div className="card">
-          <Empty icon="folder" title="No devices with file access">
-            <p>Authorize a device and give this browser “Browse &amp; download” permission.</p>
-            <Link href="/devices" className="btn">Go to devices</Link>
+          <Empty icon="folder" title="No paired devices">
+            <p>Pair this browser with CloudAx on your PC to browse its shared folders.</p>
+            <Link href="/pair" className="btn primary">Pair a device</Link>
           </Empty>
         </div>
       </>
@@ -117,32 +116,42 @@ function Files() {
 
   return (
     <>
-      <PageHeader title="Files" sub="Browse folders that your devices share with the web.">
+      <PageHeader title="Files" sub="Real files in the folders your devices share with this browser.">
+        <button className="btn" onClick={() => folder && actions.loadDir(folder.id, path)} disabled={!folder || !canRead}>
+          <Icon name="refresh" size={16} className={status?.loading ? "spin" : ""} /> Refresh
+        </button>
         <button className="btn" onClick={newFolder} disabled={!canWrite}><Icon name="folderPlus" size={16} /> New folder</button>
         <button className="btn primary" onClick={() => inputRef.current?.click()} disabled={!canWrite}><Icon name="upload" size={16} /> Upload</button>
         <input ref={inputRef} type="file" multiple hidden onChange={(e) => { uploadFiles(e.target.files); e.target.value = ""; }} />
       </PageHeader>
 
       <div className="stack">
-        <div className="tabs" role="tablist" aria-label="Device">
-          {usable.map((d) => (
-            <button key={d.id} role="tab" aria-selected={d.id === deviceId} className={d.id === deviceId ? "on" : ""} onClick={() => go({ device: d.id })}>
-              <span className={`dot ${d.presence}`} /> {d.name}
-            </button>
-          ))}
-        </div>
+        {usable.length > 1 && (
+          <div className="tabs" role="tablist" aria-label="Device">
+            {usable.map((d) => (
+              <button key={d.id} role="tab" aria-selected={d.id === deviceId} className={d.id === deviceId ? "on" : ""} onClick={() => go({ device: d.id })}>
+                <span className={`dot ${d.presence}`} /> {d.name}
+              </button>
+            ))}
+          </div>
+        )}
 
-        {offline && (
+        {!online && (
           <Callout tone="warn">
-            <b>{device?.name} is offline.</b> The browser can only reach a device&apos;s files while the CloudAx app is running on it.
-            Showing the last known listing.
+            <b>{device?.name} is offline.</b> Start the CloudAx app on it to reach its files.
+          </Callout>
+        )}
+        {online && folder && !folder.readOnly && !can(device, "files.write") && (
+          <Callout>
+            This browser has <b>read-only</b> access. To upload, rename or delete, open CloudAx on {device?.name} → Connected apps and allow
+            “Upload &amp; edit” / “Delete” for this browser.
           </Callout>
         )}
 
         {webFolders.length === 0 ? (
           <div className="card">
             <Empty icon="lock" title="No folders shared with the web">
-              <p>Turn on “Web access” for a folder on the <Link href={`/devices/${deviceId}`} style={{ textDecoration: "underline" }}>device page</Link>.</p>
+              <p>Open CloudAx on {device?.name} → Shared folders → Add folder. It appears here within a few seconds.</p>
             </Empty>
           </div>
         ) : (
@@ -173,10 +182,16 @@ function Files() {
               ))}
             </nav>
 
-            {entries.length === 0 ? (
-              <Empty icon="folder" title="This folder is empty">
-                {canWrite && <p className="small">Drag files here or use Upload (up to {bytes(WEB_UPLOAD_LIMIT)} each in the browser).</p>}
-              </Empty>
+            {status?.error ? (
+              <Callout tone="bad">{status.error}</Callout>
+            ) : entries.length === 0 ? (
+              status?.loading || !status ? (
+                <div className="empty small"><Icon name="loader" size={16} className="spin" /> Loading…</div>
+              ) : (
+                <Empty icon="folder" title="This folder is empty">
+                  {canWrite && <p className="small">Drag files here or use Upload (up to {bytes(WEB_UPLOAD_LIMIT)} each from the browser).</p>}
+                </Empty>
+              )
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -194,7 +209,6 @@ function Files() {
                           ) : (
                             <span className="file-name plain">
                               <Icon name="file" size={18} className="faint" /> <span className="ellipsis">{e.name}</span>
-                              {e.sha256 && <span className="badge ok" title={`SHA-256 ${e.sha256}`}>verified</span>}
                             </span>
                           )}
                         </td>
@@ -202,7 +216,7 @@ function Files() {
                         <td className="muted hide-sm">{ago(e.modified)}</td>
                         <td className="actions">
                           {e.kind === "file" && (
-                            <button className="btn ghost icon sm" title="Download" aria-label={`Download ${e.name}`} disabled={offline}
+                            <button className="btn ghost icon sm" title="Download" aria-label={`Download ${e.name}`} disabled={!canRead}
                               onClick={() => run(() => actions.download(e.id), "Download started")}>
                               <Icon name="download" size={15} />
                             </button>

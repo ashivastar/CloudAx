@@ -25,8 +25,8 @@ export default function TransfersPage() {
       </PageHeader>
       <div className="stack">
         <Callout>
-          Every upload is hashed (SHA-256) in your browser before sending, and the device checks the hash after receiving.
-          Browser transfers are for small and medium files — use the CloudAx app for very large files and folder sync.
+          Every upload is hashed (SHA-256) in your browser first; the device recomputes the hash while writing and rejects the file
+          if they differ. Downloads go straight to your browser&apos;s download manager, which can resume them.
         </Callout>
         <section className="card">
           <div className="card-head"><h2>In progress</h2><span className="small faint">{running.length}</span></div>
