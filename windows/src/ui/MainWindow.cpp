@@ -987,7 +987,7 @@ void MainWindow::PageRemotes(float x, float& y, float w) {
 
   float bw = ButtonWidth(L"Pair by address", G_ADD);
   Button({x + w - bw, y + 2, x + w, y + 38}, L"Pair by address", Btn::Normal, [this] { PairRemote("", 0, "", ""); }, G_ADD);
-  Header(x, y, w - bw - 20, L"Phones & devices", L"Open folders that your phone shares with this PC.");
+  Header(x, y, w - bw - 20, L"Phones & devices", L"Open folders that your phones and other devices (e.g. a Chromebox) share with this PC.");
 
   if (links.empty()) {
     Empty(x, y, w, G_PHONE, L"No phones paired yet",
@@ -998,7 +998,7 @@ void MainWindow::PageRemotes(float x, float& y, float w) {
     float h = 78 + (s.online && !s.revoked ? s.folders.size() * 48.f : 0.f) + (!s.error.empty() ? 26.f : 0.f);
     Card({x, y, x + w, y + h});
     Fill({x + 18, y + 18, x + 58, y + 58}, Alpha(p_.accent, 0.14f), 10);
-    Text(G_PHONE, {x + 18, y + 18, x + 58, y + 58}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover, Align::Center);
+    Text(l.platform == "android" ? G_PHONE : G_PC, {x + 18, y + 18, x + 58, y + 58}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover, Align::Center);
     float rw = ButtonWidth(L"Remove", G_DELETE);
     Button({x + w - 18 - rw, y + 20, x + w - 18, y + 54}, L"Remove", Btn::Danger, [this, id = l.deviceId, n = l.name] {
       std::wstring q = L"Remove \"" + Widen(n) + L"\"?\n\nThis PC forgets the phone and gives up its access. You can pair again any time.";
@@ -1033,7 +1033,7 @@ void MainWindow::PageRemotes(float x, float& y, float w) {
   // phones announcing themselves on this network
   std::vector<Peer> unpaired;
   for (auto& p : peers)
-    if (p.platform == "android" && std::none_of(links.begin(), links.end(), [&](const RemoteLink& l) { return l.deviceId == p.id; }))
+    if ((p.platform == "android" || p.platform == "chromeos") && std::none_of(links.begin(), links.end(), [&](const RemoteLink& l) { return l.deviceId == p.id; }))
       unpaired.push_back(p);
   if (!unpaired.empty()) {
     y += 8;
@@ -1109,7 +1109,7 @@ void MainWindow::PageBrowse(float x, float& y, float w) {
     }
     Remotes::I().Upload(files);
   }, G_OPEN, canWrite);
-  Header(x, y, bx - x - 20, device + L" · " + Widen(b.folderName), b.path == "/" ? L"Shared folder on the phone" : Widen(b.path));
+  Header(x, y, bx - x - 20, device + L" · " + Widen(b.folderName), b.path == "/" ? L"Shared folder on " + device : Widen(b.path));
 
   if (!canWrite || !canDelete)
     Callout(x, y, w,

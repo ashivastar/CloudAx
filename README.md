@@ -12,7 +12,7 @@ plus a lightweight web control panel at `connect.axaption.com`.
 | `web/` | Web control panel (Next.js + TypeScript) | Working — shows **live data** from paired devices |
 | `windows/` | Windows app (C++20, Win32 + Direct2D, MSIX) | Working — see `windows/README.md` |
 | `android/` | Android app (Kotlin + Compose) | Working on the same Wi-Fi — see `android/README.md` |
-| `chromeos/` | ChromeOS / Linux app | Not started |
+| `chromeos/` | ChromeOS / Linux app (Python + GTK 4, `.deb`) | Working, tested in WSL — see `chromeos/README.md` |
 | `protocol/` | Shared protocol spec | v1 draft |
 | `docs/` | Architecture notes | draft |
 
@@ -54,11 +54,13 @@ cd web; npm install; npm run dev
   (tested on the Android 17 emulator and on a real phone over home Wi-Fi).
 - Windows PC → Android phone (phone shares folders): pairing with a code shown on the phone, browse, download, upload,
   new folder, delete — HTTPS pinned to the phone's Keystore key (tested on the Android 17 emulator).
+- ChromeOS app ↔ Windows PC, both directions over the real LAN: pairing, browse, download and upload with matching
+  SHA-256 (ChromeOS app run in WSL; not yet on a real Chromebox).
 - Windows Firewall check with a one-click, UAC-approved fix (rules for Private networks only). The warning was tested;
   the Fix button's UAC flow itself was exercised by hand earlier with the same rules, not through the button.
 - Rename from the phone and from the PC is built but not yet tested.
 
 **Not yet**
 - Connections from outside the home network: needs the coordination server (connect.axaption.com) and NAT traversal.
-- ChromeOS app, folder sync, background sharing/transfers on Android, WireGuard networking.
+- Testing on a real Chromebox, folder sync, background sharing/transfers on Android, WireGuard networking.
 - Accounts / sign-in on connect.axaption.com.

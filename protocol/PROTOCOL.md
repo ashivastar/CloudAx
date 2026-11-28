@@ -122,7 +122,13 @@ Its certificate is the Android Keystore identity key's own certificate, so the p
 Differences: `fs/move` returns 501; `fs/delete` is permanent (no recycle bin); folders are picked through the
 Storage Access Framework and their `path` is a display label.
 
-## 7. LAN discovery (implemented in the Windows and Android apps)
+### 6.2 ChromeOS / Linux agent
+
+The ChromeOS app (Python) serves the same routes on port 47102 while sharing is on, with a self-signed certificate
+over its EC P-256 identity key. `fs/delete` moves to the freedesktop Trash; `fs/move` is supported. Inside ChromeOS
+the port must be forwarded (Settings → Linux → Port forwarding) for other devices to reach it.
+
+## 7. LAN discovery (implemented in the Windows, Android and ChromeOS apps)
 
 UDP multicast group `239.255.67.88`, port `47101`, TTL 1. Every 5 s each device sends:
 

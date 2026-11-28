@@ -5,3 +5,5 @@ node_modules/
 .claude/settings.local.json
 windows/build/
 __pycache__/
+chromeos/dist/
+__pycache__/

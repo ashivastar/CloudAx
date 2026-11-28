@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CloudAx
+GenericName=Private device network
+Comment=Open folders on your PC and phone, and share folders from this Chromebox
+Exec=cloudax
+Icon=com.axaption.CloudAx
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=files;share;sync;transfer;phone;pc;
+StartupNotify=true

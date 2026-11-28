@@ -1,0 +1,15 @@
+[Unit]
+Description=CloudAx sharing (no window)
+After=network-online.target
+
+# Optional: keeps this Chromebox's shared folders reachable while the Linux environment runs,
+# without the CloudAx window open. Enable with:  systemctl --user enable --now cloudax-agent
+# Don't run it while the CloudAx window is open with sharing on (both would use the same port).
+
+[Service]
+ExecStart=/usr/bin/cloudax --headless
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
