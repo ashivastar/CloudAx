@@ -12,6 +12,10 @@ struct SysInfo {
 
   static SysInfo Query();
   static std::vector<std::string> LocalIps();
+  /** IPv4 addresses other devices can use: adapters with a default gateway first (skips VPN/VM-only adapters when possible). */
+  static std::vector<std::string> LanIps();
+  /** Name of the connected network (usually the Wi-Fi name), "" if unknown. Cached for 15 s. */
+  static std::string NetworkName();
 };
 
 }  // namespace cx

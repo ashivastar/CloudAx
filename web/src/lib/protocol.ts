@@ -27,6 +27,7 @@ export type Permission =
   | "files.delete"
   | "sync.view"
   | "diagnostics"
+  | "pairing" // pair devices for the PC (Chromebox: receive / send pairing requests through it)
   | "remote.exec"; // disabled by default, needs extra confirmation
 
 export interface Device {
@@ -130,6 +131,7 @@ export const ALL_PERMISSIONS: { key: Permission; label: string; hint: string; da
   { key: "files.delete", label: "Delete", hint: "Delete files and folders in shared folders" },
   { key: "sync.view", label: "Sync status", hint: "View folder synchronization status" },
   { key: "diagnostics", label: "Diagnostics", hint: "Read connection and health diagnostics" },
+  { key: "pairing", label: "Manage pairing", hint: "Receive and send pairing requests for the PC (Pair a device page)" },
   {
     key: "remote.exec",
     label: "Remote commands",

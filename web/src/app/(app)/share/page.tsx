@@ -57,7 +57,7 @@ export default function SharePage() {
 
         {supported && pcs.length === 0 && (
           <Callout tone="warn">
-            Sharing goes through a CloudAx PC. <Link href="/pair">Pair this browser with your Windows PC</Link> first; your phone then sees
+            Sharing goes through a CloudAx PC. <Link href="/pair/#send">Pair this browser with your Windows PC</Link> first; your phone then sees
             these folders on that PC.
           </Callout>
         )}

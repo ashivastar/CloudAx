@@ -157,7 +157,7 @@ class PhoneServer(
     }
 
     private fun write(out: OutputStream, res: Res) {
-        val reason = mapOf(200 to "OK", 201 to "Created", 206 to "Partial Content", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
+        val reason = mapOf(200 to "OK", 201 to "Created", 202 to "Accepted", 429 to "Too Many Requests", 206 to "Partial Content", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
             404 to "Not Found", 409 to "Conflict", 422 to "Unprocessable Entity", 501 to "Not Implemented", 507 to "Insufficient Storage")[res.status] ?: "Error"
         val body = res.json?.toString()?.toByteArray()
         val sb = StringBuilder("HTTP/1.1 ${res.status} $reason\r\n")
@@ -189,6 +189,8 @@ class PhoneServer(
         when {
             req.method == "GET" && req.path == "/api/v1/info" -> res.json = info()
             req.method == "POST" && req.path == "/api/v1/pair" -> pair(req, res)
+            req.method == "POST" && req.path == "/api/v1/pair/request" -> pairRequest(req, res, sock)
+            req.method == "GET" && req.path == "/api/v1/pair/request" -> pairStatus(req, res)
             req.method == "GET" && req.path == "/api/v1/fs/download" -> download(req, res)
             else -> {
                 val token = req.headers["authorization"]?.removePrefix("Bearer ")?.trim() ?: fail(401, "Not paired or access revoked")
@@ -224,6 +226,30 @@ class PhoneServer(
         log("Paired with ${client.name} (read-only)")
         res.status = 201
         res.json = JSONObject().put("token", token).put("clientId", client.id).put("device", device(client))
+    }
+
+    private fun pairRequest(req: Req, res: Res, sock: Socket) {
+        val b = readJson(req)
+        val back = b.optJSONObject("back")
+        val backPort = back?.optInt("port") ?: 0
+        val backToken = back?.optString("token")?.takeIf { it.length in 16..128 }
+        val ip = sock.inetAddress?.hostAddress ?: ""
+        val secret = store.addRequest(b.optString("name"), b.optString("platform"), b.optString("fingerprint"), b.optString("deviceId"), ip,
+            if (backPort in 1..65535 && backToken != null) backPort else 0, backToken)
+            .getOrElse { fail(if (it is IllegalStateException) 429 else 400, it.message ?: "Bad request") }
+        log("${b.optString("name").take(80)} wants to pair (from $ip)")
+        res.status = 202
+        res.json = JSONObject().put("id", secret).put("expiresIn", 120)
+    }
+
+    private fun pairStatus(req: Req, res: Res) {
+        val (r, client) = store.collect(req.query["id"] ?: "") ?: fail(404, "No such pairing request (it may have expired)")
+        res.json = when {
+            r.state == 0 -> JSONObject().put("state", "pending")
+            r.state == 2 -> JSONObject().put("state", "rejected")
+            client == null -> fail(404, "The pairing was removed on the phone")
+            else -> JSONObject().put("state", "accepted").put("token", r.token).put("clientId", client.id).put("device", device(client))
+        }
     }
 
     fun localIp(): String? {

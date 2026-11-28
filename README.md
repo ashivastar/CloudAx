@@ -37,7 +37,10 @@ The Windows app serves the web panel itself:
 2. On the Chromebox, open Chrome at the address Settings shows, e.g. **https://192.168.1.15:47102**.
 3. Chrome warns *"Your connection is not private"* because the certificate is the PC's own key, not a public one.
    Choose **Advanced → Proceed** once. (The panel later shows the PC's key — compare it with the PC's Overview page.)
-4. **Pair device** → enter the code from CloudAx → Pairing on the PC. Then open **Files**.
+4. Tap **+** → **Send pairing request** → **Send pairing request**, then **Accept** on the PC (CloudAx → Pair a device).
+   Or type the code from the PC instead. Then open **Files**.
+5. Optional: on the PC → Connected apps, allow **Manage pairing** for the Chromebox. Its **+ → Receive pairing request**
+   then shows the PC's IP, Wi-Fi and code, and lets you accept requests and pair phones from the Chromebox.
 
 On the PC itself the same panel is at **http://127.0.0.1:47100** (no warning).
 
@@ -45,6 +48,19 @@ On the PC itself the same panel is at **http://127.0.0.1:47100** (no warning).
 (Chrome asks for permission). While that tab stays open, the PC (Phones & devices → *Browsers sharing with this PC*)
 and the phone (as "*browser* · *folder*" in the PC's folder list) can browse it, download, upload, create folders and delete.
 After Chrome restarts, click **Resume sharing** once.
+
+## Pairing: Receive or Send
+
+Every app has **Pair a device** (the **+** button in the middle of the bottom bar on the phone and in the web panel):
+
+| Tab | What it shows |
+|---|---|
+| **Receive pairing request** | This device's IP address and port, Wi-Fi name, key (each with **Copy**), a one-time code, and requests from other devices to **Accept** or **Reject** |
+| **Send pairing request** | Devices found on the Wi-Fi (**Scan** looks at every address), and pairing by IP address with or without a code |
+
+One Accept pairs both ways when the sender accepts connections too (a phone with Share on, a PC with network access on).
+A browser can't accept connections, so the Chromebox receives *through the PC* (needs **Manage pairing**, see above).
+The phone shows the Wi-Fi name only after you allow Location (Android's rule); the PC shows it directly.
 
 ## All three devices together
 
@@ -76,8 +92,8 @@ cd web; npm install; npm run build   # static panel -> web/out, embedded into Cl
 
 For panel development: `npm run dev` (http://localhost:3000, talks to the CloudAx app on the same PC).
 
-1. In CloudAx: **Shared folders → Add folder**, then **Pairing → Create pairing code**.
-2. Open http://localhost:3000 → **Pair device**, enter the code.
+1. In CloudAx: **Shared folders → Add folder**.
+2. Open http://localhost:3000 → **+ → Send pairing request**, then **Accept** in CloudAx → Pair a device (or use a code).
 3. In CloudAx → **Connected apps**, allow *Upload & edit* / *Delete* for the browser if you want them.
 
 ## What works today, and what doesn't yet
@@ -95,7 +111,11 @@ For panel development: `npm run dev` (http://localhost:3000, talks to the CloudA
   SHA-256 (ChromeOS app run in WSL; not yet on a real Chromebox).
 - Windows Firewall check with a one-click, UAC-approved fix (rules for Private networks only). The warning was tested;
   the Fix button's UAC flow itself was exercised by hand earlier with the same rules, not through the button.
-- Rename from the phone and from the PC is built but not yet tested.
+- Rename from the phone and from the PC is built but not yet tested. Move was added to the PC's view of phone/browser
+  folders and to the phone app; also not yet tested on real devices (Android-hosted folders can't be moved: 501).
+- Pairing requests (no code): browser → PC (accepted on the PC), Android emulator → PC (found by Scan, accepted on the PC),
+  PC → Android emulator (accepted on the phone, paired both ways), reject, self-pairing refused, code created from the
+  browser with Manage pairing, network scan. Tested on this PC and the Android 17 emulator; not yet on a real phone or Chromebox.
 - Browser shares through the PC (relay): tested on this PC with Chrome's private storage as the shared folder — list,
   download, upload (5 MB, SHA-256 matched on disk and back), duplicate upload 409, bad checksum 422, new folder,
   rename, delete; 6–9 ms per operation. Not yet tested: Chrome's folder picker on a real Chromebox, a phone opening

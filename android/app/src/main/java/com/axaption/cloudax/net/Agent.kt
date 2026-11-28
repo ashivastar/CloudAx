@@ -104,6 +104,11 @@ class Agent(val host: String, val port: Int, fingerprint: String?, private val t
     fun info(): JSONObject = call("/api/v1/info") { JSONObject(it) }
     fun pair(code: String, name: String, platform: String = "android"): JSONObject =
         call("/api/v1/pair", "POST", JSONObject().put("code", code).put("name", name).put("fingerprint", Identity.fingerprint).put("platform", platform)) { JSONObject(it) }
+    /** Pairing request without a code (protocol 6.4). Returns the secret id to poll with. */
+    fun pairRequest(name: String, back: JSONObject?): String =
+        call("/api/v1/pair/request", "POST", JSONObject().put("name", name).put("fingerprint", Identity.fingerprint).put("platform", "android")
+            .put("deviceId", Identity.deviceId).apply { if (back != null) put("back", back) }) { JSONObject(it).getString("id") }
+    fun pairStatus(secret: String): JSONObject = call("/api/v1/pair/request?id=${q(secret)}") { JSONObject(it) }
     fun device(): JSONObject = call("/api/v1/device") { JSONObject(it) }
     fun folders(): JSONArray = call("/api/v1/folders") { JSONArray(it) }
     fun list(folder: String, path: String): JSONArray = call("/api/v1/fs/list?folder=${q(folder)}&path=${q(path)}") { JSONArray(it) }

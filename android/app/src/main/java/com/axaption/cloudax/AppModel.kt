@@ -27,7 +27,14 @@ import com.axaption.cloudax.share.PhoneServer
 import com.axaption.cloudax.share.SafFs
 import com.axaption.cloudax.share.ShareStore
 import com.axaption.cloudax.share.SharedDir
+import android.net.wifi.WifiManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.net.InetSocketAddress
+import java.net.Socket
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -74,6 +81,14 @@ data class Transfer(
     val error: String? = null,
     val note: String? = null,
 )
+
+/** A pairing request this phone sent. state: 0 connecting, 1 waiting, 2 paired, 3 rejected, 4 failed */
+data class Outgoing(val id: Long, val name: String, val host: String, val port: Int, val state: Int, val error: String? = null)
+
+/** A CloudAx device found on this Wi-Fi (discovery or scan). */
+data class Nearby(val id: String, val name: String, val platform: String, val fingerprint: String, val ip: String, val port: Int)
+
+fun stripSuffix(n: String) = n.removeSuffix(" (Android)").removeSuffix(" (Windows)").removeSuffix(" (ChromeOS)")
 
 fun joinPath(parent: String, name: String) = if (parent == "/") "/$name" else "$parent/$name"
 
@@ -270,6 +285,137 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
             store.saveLinks(links)
         }
     }
+
+    // ------------------------------------------------------------ pairing requests (no code)
+
+    private val _outgoing = MutableStateFlow<List<Outgoing>>(emptyList())
+    val outgoing: StateFlow<List<Outgoing>> = _outgoing
+    private val _scan = MutableStateFlow<List<Nearby>>(emptyList())
+    val scanHits: StateFlow<List<Nearby>> = _scan
+    private val _scanning = MutableStateFlow(false)
+    val scanning: StateFlow<Boolean> = _scanning
+    private var nextOut = 1L
+
+    private fun setOut(id: Long, fn: (Outgoing) -> Outgoing) = _outgoing.update { l -> l.map { if (it.id == id) fn(it) else it } }
+
+    /** Accept: the device gets read-only access; if it offered a way back in, this phone can open its folders too. */
+    fun answerRequest(id: String, accept: Boolean, done: (String) -> Unit) {
+        viewModelScope.launch {
+            share.answer(id, accept)
+                .onSuccess { r ->
+                    if (accept && r.backPort > 0 && r.backToken != null && r.deviceId.isNotBlank()) {
+                        val l = Link(r.deviceId, stripSuffix(r.name), r.platform, r.ip, r.backPort, r.fingerprint, r.backToken, System.currentTimeMillis())
+                        // Already linked to that device's key: keep the address that works.
+                        if (links.none { it.deviceId == l.deviceId && it.fingerprint == l.fingerprint }) {
+                            links = links + l
+                            store.saveLinks(links)
+                            refresh(l)
+                        }
+                        done("Paired with ${l.name} both ways")
+                    } else done(if (accept) "Paired with ${stripSuffix(r.name)}" else "Request rejected")
+                }
+                .onFailure { done(it.message ?: "Failed") }
+        }
+    }
+
+    /** Asks another device to pair; it accepts on its own screen. Progress shows in [outgoing]. */
+    fun sendRequest(host: String, port: Int, expected: String?) {
+        val id = nextOut++
+        _outgoing.update { l -> (listOf(Outgoing(id, host, host, port, 0)) + l.filterNot { it.host == host && it.port == port && it.state >= 2 }).take(10) }
+        viewModelScope.launch {
+            var back: String? = null
+            val result = runCatching {
+                val (info, seen) = probe(host, port, expected)
+                if (info.optString("service") != "cloudax-agent" || seen != info.optString("fingerprint")) throw AgentError("That isn't a CloudAx device.", 0)
+                val name = stripSuffix(info.optString("name").ifBlank { host })
+                setOut(id) { it.copy(name = name) }
+                if (seen == Identity.fingerprint) throw AgentError("That address is this phone.", 0)
+                // two-way: when this phone accepts connections, let the other device in too (activated only if it accepts)
+                val sp = share.current.serverPort
+                val backObj = if (share.current.enabled && sp > 0) {
+                    val plat = info.optString("platform")
+                    val suffix = mapOf("android" to " (Android)", "windows" to " (Windows)", "chromeos" to " (ChromeOS)")[plat] ?: ""
+                    back = share.reserve(name + suffix, seen, plat)
+                    JSONObject().put("port", sp).put("token", back)
+                } else null
+                val a = Agent(host, port, seen, null)
+                val secret = withContext(Dispatchers.IO) {
+                    try {
+                        a.pairRequest("$phoneName (Android)", backObj)
+                    } catch (e: AgentError) {
+                        throw if (e.status == 404) AgentError("That device's CloudAx is too old for requests. Use a pairing code.", 404) else e
+                    }
+                }
+                setOut(id) { it.copy(state = 1) }
+                val until = System.currentTimeMillis() + 130_000
+                var answer: JSONObject? = null
+                while (answer == null && System.currentTimeMillis() < until) {
+                    delay(2000)
+                    val r = withContext(Dispatchers.IO) { runCatching { a.pairStatus(secret) } }
+                    val e = r.exceptionOrNull()
+                    if (e is AgentError && e.status == 404) break
+                    val o = r.getOrNull() ?: continue
+                    if (o.optString("state") != "pending") answer = o
+                }
+                when (answer?.optString("state")) {
+                    "accepted" -> {
+                        val dev = answer.getJSONObject("device")
+                        val link = Link(dev.getString("id"), dev.optString("name", name), dev.optString("platform", "windows"), host, port, seen,
+                            answer.getString("token"), System.currentTimeMillis())
+                        links = links.filter { it.deviceId != link.deviceId } + link
+                        store.saveLinks(links)
+                        back?.let { share.activate(it, true) }
+                        back = null
+                        setOut(id) { it.copy(state = 2, error = null) }
+                        refresh(link)
+                    }
+                    "rejected" -> setOut(id) { it.copy(state = 3, error = "$name rejected the request.") }
+                    else -> setOut(id) { it.copy(state = 4, error = "No answer from $name (requests expire after 2 minutes).") }
+                }
+            }
+            back?.let { share.activate(it, false) }
+            result.onFailure { e -> setOut(id) { it.copy(state = 4, error = e.message ?: "Failed") } }
+        }
+    }
+
+    /** Finds CloudAx devices on this Wi-Fi by trying port 47102 on every address of the /24 network. */
+    fun scan() {
+        if (_scanning.value) return
+        _scanning.value = true
+        viewModelScope.launch {
+            val hits = withContext(Dispatchers.IO) {
+                val me = server.localIp() ?: return@withContext emptyList()
+                val prefix = me.substringBeforeLast('.')
+                val gate = Semaphore(48)
+                coroutineScope {
+                    (1..254).map { "$prefix.$it" }.filter { it != me }
+                        .map { ip -> async { gate.withPermit { probeIp(ip) } } }
+                        .awaitAll().filterNotNull()
+                }
+            }
+            _scan.value = hits
+            _scanning.value = false
+        }
+    }
+
+    private fun probeIp(ip: String): Nearby? {
+        try {
+            Socket().use { it.connect(InetSocketAddress(ip, 47102), 450) }
+        } catch (_: Exception) {
+            return null
+        }
+        val a = Agent(ip, 47102, null, null)
+        val info = runCatching { a.info() }.getOrNull() ?: return null
+        val fp = a.trust.seen ?: return null
+        if (info.optString("service") != "cloudax-agent" || info.optString("fingerprint") != fp || info.optString("id") == Identity.deviceId) return null
+        return Nearby(info.optString("id"), stripSuffix(info.optString("name")), info.optString("platform"), fp, ip, 47102)
+    }
+
+    /** Wi-Fi name; Android only reveals it with the location permission (and location on). */
+    fun wifiName(): String? = runCatching {
+        val wm = app.applicationContext.getSystemService(WifiManager::class.java)
+        @Suppress("DEPRECATION") wm.connectionInfo?.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+    }.getOrNull()
 
     // ------------------------------------------------------------ files
 

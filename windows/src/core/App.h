@@ -36,6 +36,18 @@ struct LogLine {
   std::wstring text;
 };
 
+/** A device asking to pair without a code (protocol 6.4). The user accepts or rejects it on this PC. */
+struct PairRequest {
+  std::string id;      // public: shown in lists, used to answer
+  std::string secret;  // known only to the requester, used to collect the answer
+  std::string name, platform, fingerprint, deviceId, ip;
+  int backPort = 0;       // the requester also lets this PC in (two-way pairing) ...
+  std::string backToken;  // ... with this token, once accepted
+  int64_t createdAt = 0, expiresAt = 0;
+  int state = 0;  // 0 pending, 1 accepted, 2 rejected
+  std::string token, clientId;  // filled on accept, collected once by the requester
+};
+
 struct PairingCode {
   std::string code;
   int64_t expiresAt = 0;
@@ -74,6 +86,27 @@ class App {
   std::optional<std::pair<Client, std::string>> CompletePairing(const std::string& code, const std::string& name,
                                                                 const std::string& fingerprint, const std::string& platform,
                                                                 std::string& error);
+
+  /** Registers a client with a fresh token. Call with mu held. Returns (client, token). */
+  std::pair<Client, std::string> AddClientLocked(const std::string& name, const std::string& fingerprint, const std::string& platform);
+
+  // --- pairing requests (guarded by mu)
+  std::vector<PairRequest> requests;
+  /** Returns the secret the requester polls with, or empty + error. */
+  std::string AddPairRequest(PairRequest r, std::string& error);
+  bool AnswerPairRequest(const std::string& id, bool accept, std::string& error);
+  /** Drops expired requests. Call with mu held. */
+  void PruneRequestsLocked();
+  int PendingRequests();
+
+  // --- clients this PC reserved for a device it sent a request to (two-way pairing; guarded by mu)
+  struct Reserved {
+    Client client;
+    int64_t expiresAt = 0;
+  };
+  std::vector<Reserved> reserved;
+  std::string ReserveClient(const std::string& name, const std::string& fingerprint, const std::string& platform);
+  void ActivateReserved(const std::string& token, bool keep);
 
   // --- peers found on the LAN (guarded by mu)
   std::vector<Peer> peers;

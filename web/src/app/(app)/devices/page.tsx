@@ -25,7 +25,7 @@ export default function DevicesPage() {
   return (
     <>
       <PageHeader title="Devices" sub="Every device paired with your CloudAx network.">
-        <Link href="/pair" className="btn primary"><Icon name="plus" size={16} /> Pair device</Link>
+        <Link href="/pair/#send" className="btn primary"><Icon name="plus" size={16} /> Pair device</Link>
       </PageHeader>
       <div className="tabs" role="tablist" style={{ marginBottom: 16 }}>
         {(["all", "online", "offline", "pending"] as Filter[]).map((f) => (

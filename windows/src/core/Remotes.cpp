@@ -8,6 +8,7 @@
 #include "../net/Remote.h"
 #include "App.h"
 #include "FileService.h"
+#include "SysInfo.h"
 #include "Util.h"
 
 namespace cx {
@@ -187,6 +188,228 @@ bool Remotes::Pair(const std::string& host, int port, const std::string& fingerp
   app.Log(0, L"Paired with " + Widen(l.name) + L" — you can now open its shared folders");
   RefreshNow();
   return true;
+}
+
+static std::string StripSuffix(std::string n) {
+  for (const char* suffix : {" (Android)", " (Windows)", " (ChromeOS)"}) {
+    size_t k = strlen(suffix);
+    if (n.size() > k && n.compare(n.size() - k, k, suffix) == 0) n.resize(n.size() - k);
+  }
+  return n;
+}
+
+void Remotes::SendRequest(std::string host, int port, std::string fingerprint) {
+  int id = nextId_++;
+  {
+    std::lock_guard lk(mu);
+    std::erase_if(outgoing, [&](const Outgoing& o) { return o.host == host && o.port == port && o.state != 1 && o.state != 0; });
+    Outgoing o;
+    o.id = id;
+    o.host = host;
+    o.port = port;
+    o.name = host;
+    o.at = NowMs();
+    outgoing.insert(outgoing.begin(), o);
+    if (outgoing.size() > 10) outgoing.resize(10);
+  }
+  App::I().Notify();
+  std::thread([this, id, host, port, fingerprint] {
+    auto& app = App::I();
+    auto update = [&](int state, const std::string& err, const std::string& name = {}) {
+      {
+        std::lock_guard lk(mu);
+        for (auto& o : outgoing)
+          if (o.id == id) {
+            o.state = state;
+            o.error = err;
+            if (!name.empty()) o.name = name;
+            o.at = NowMs();
+          }
+      }
+      app.Notify();
+    };
+    // 1. who is it? (pins the key it presents, or checks the one discovery announced)
+    RemoteClient probe(host, port, fingerprint, "");
+    HttpResult r = probe.Call("GET", "/api/v1/info");
+    Json info;
+    if (!r.ok() || !Json::Parse(r.body, info) || info.str("service") != "cloudax-agent") {
+      update(4, r.ok() ? "That isn't a CloudAx device." : r.message());
+      return;
+    }
+    std::string fp = probe.seenFingerprint();
+    if (fp.empty() || info.str("fingerprint") != fp) {
+      update(4, "That device's key doesn't match what it announced. Not pairing.");
+      return;
+    }
+    std::string name = StripSuffix(info.str("name"));
+    if (fp == app.identity.fingerprint()) {
+      update(4, "That address is this PC.", name);
+      return;
+    }
+    update(0, "", name);
+
+    // 2. ask; also offer it a way back in (two-way pairing) when this PC accepts LAN connections
+    std::string myName;
+    int lanPort = 0;
+    {
+      std::lock_guard lk(app.mu);
+      myName = app.cfg.deviceName;
+      if (app.cfg.lanEnabled && app.lanRunning) lanPort = app.cfg.lanPort;
+    }
+    std::string back;
+    Json body = Json::Object({{"name", myName + " (Windows)"},
+                              {"fingerprint", app.identity.fingerprint()},
+                              {"platform", "windows"},
+                              {"deviceId", app.identity.deviceId()}});
+    if (lanPort) {
+      std::string plat = info.str("platform");
+      std::string suffix = plat == "android" ? " (Android)" : plat == "windows" ? " (Windows)" : plat == "chromeos" ? " (ChromeOS)" : "";
+      back = app.ReserveClient(name + suffix, fp, plat);
+      body.set("back", Json::Object({{"port", lanPort}, {"token", back}}));
+    }
+    RemoteClient c(host, port, fp, "");
+    r = c.Call("POST", "/api/v1/pair/request", &body);
+    Json j;
+    if (!r.ok() || !Json::Parse(r.body, j) || j.str("id").empty()) {
+      if (!back.empty()) app.ActivateReserved(back, false);
+      update(4, r.status == 404 ? "That device's CloudAx is too old for pairing requests. Use a pairing code." : r.message());
+      return;
+    }
+    std::string secret = j.str("id");
+    update(1, "");
+    app.Log(0, L"Sent a pairing request to " + Widen(name) + L". Accept it on that device.");
+
+    // 3. wait for the answer (the other device has 2 minutes)
+    int64_t until = NowMs() + 130 * 1000;
+    while (NowMs() < until && running_) {
+      Sleep(2000);
+      r = c.Call("GET", "/api/v1/pair/request?id=" + RemoteClient::Encode(secret));
+      if (r.status == 404) break;
+      if (!r.ok() || !Json::Parse(r.body, j)) continue;  // network blip: keep waiting
+      std::string st = j.str("state");
+      if (st == "pending") continue;
+      if (st == "rejected") {
+        if (!back.empty()) app.ActivateReserved(back, false);
+        update(3, name + " rejected the request.");
+        app.Log(1, Widen(name) + L" rejected the pairing request");
+        return;
+      }
+      if (st == "accepted") {
+        RemoteLink l;
+        l.deviceId = j["device"].str("id");
+        l.name = j["device"].str("name");
+        l.platform = j["device"].str("platform");
+        l.host = host;
+        l.port = port;
+        l.fingerprint = fp;
+        l.token = j.str("token");
+        l.pairedAt = NowMs();
+        if (l.deviceId.empty() || l.token.empty()) break;
+        {
+          std::lock_guard lk(app.mu);
+          std::erase_if(app.cfg.remotes, [&](const RemoteLink& x) { return x.deviceId == l.deviceId; });
+          app.cfg.remotes.push_back(l);
+          app.SaveLocked();
+        }
+        if (!back.empty()) app.ActivateReserved(back, true);
+        update(2, "");
+        app.Log(0, L"Paired with " + Widen(l.name) + (back.empty() ? L"" : L" both ways") + L" — you can now open its shared folders");
+        RefreshNow();
+        return;
+      }
+    }
+    if (!back.empty()) app.ActivateReserved(back, false);
+    update(4, "No answer from " + name + " (requests expire after 2 minutes).");
+  }).detach();
+}
+
+void Remotes::Scan() {
+  if (scanning.exchange(true)) return;
+  App::I().Notify();
+  std::thread([this] {
+    auto& app = App::I();
+    int port = 47102;
+    std::vector<uint32_t> targets;  // host order
+    std::vector<uint32_t> mine;
+    for (auto& ip : SysInfo::LanIps()) {
+      in_addr a{};
+      if (inet_pton(AF_INET, ip.c_str(), &a) != 1) continue;
+      uint32_t h = ntohl(a.s_addr);
+      mine.push_back(h);
+      uint32_t net = h & 0xFFFFFF00u;
+      for (uint32_t i = 1; i < 255; i++)
+        if (net + i != h) targets.push_back(net + i);
+    }
+    std::sort(targets.begin(), targets.end());
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+    std::erase_if(targets, [&](uint32_t t) { return std::find(mine.begin(), mine.end(), t) != mine.end(); });
+
+    // TCP connect sweep, 64 at a time, 600 ms each round
+    std::vector<std::string> open;
+    for (size_t at = 0; at < targets.size() && running_; at += 64) {
+      std::vector<std::pair<SOCKET, uint32_t>> socks;
+      for (size_t i = at; i < targets.size() && i < at + 64; i++) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) continue;
+        u_long nb = 1;
+        ioctlsocket(s, FIONBIO, &nb);
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons((u_short)port);
+        sa.sin_addr.s_addr = htonl(targets[i]);
+        connect(s, (sockaddr*)&sa, sizeof sa);
+        socks.push_back({s, targets[i]});
+      }
+      int64_t until = NowMs() + 600;
+      std::vector<bool> done(socks.size());
+      while (NowMs() < until) {
+        fd_set w, e;
+        FD_ZERO(&w);
+        FD_ZERO(&e);
+        int n = 0;
+        for (size_t i = 0; i < socks.size(); i++)
+          if (!done[i]) {
+            FD_SET(socks[i].first, &w);
+            FD_SET(socks[i].first, &e);
+            n++;
+          }
+        if (!n) break;
+        timeval tv{0, 100 * 1000};
+        if (select(0, nullptr, &w, &e, &tv) <= 0) continue;
+        for (size_t i = 0; i < socks.size(); i++) {
+          if (done[i]) continue;
+          if (FD_ISSET(socks[i].first, &e)) done[i] = true;
+          else if (FD_ISSET(socks[i].first, &w)) {
+            done[i] = true;
+            in_addr a{};
+            a.s_addr = htonl(socks[i].second);
+            char buf[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &a, buf, sizeof buf);
+            open.push_back(buf);
+          }
+        }
+      }
+      for (auto& [s, _] : socks) closesocket(s);
+    }
+
+    // ask each open port who it is
+    std::vector<ScanHit> hits;
+    for (auto& ip : open) {
+      RemoteClient c(ip, port, "", "");
+      HttpResult r = c.Call("GET", "/api/v1/info");
+      Json j;
+      if (!r.ok() || !Json::Parse(r.body, j) || j.str("service") != "cloudax-agent" || j.str("fingerprint") != c.seenFingerprint()) continue;
+      if (j.str("id") == app.identity.deviceId()) continue;
+      hits.push_back({j.str("id"), j.str("name"), j.str("platform"), c.seenFingerprint(), ip, port});
+    }
+    {
+      std::lock_guard lk(mu);
+      scan = hits;
+    }
+    scannedAt = NowMs();
+    scanning = false;
+    app.Log(0, L"Network scan found " + std::to_wstring(hits.size()) + L" CloudAx device" + (hits.size() == 1 ? L"" : L"s"));
+  }).detach();
 }
 
 void Remotes::Forget(const std::string& deviceId) {
@@ -483,6 +706,54 @@ void Remotes::Remove(const RemoteEntry& e) {
     else Fail(r.message());
     Reload();
   }).detach();
+}
+
+void Remotes::FileOp(const std::string& op, Json body, std::wstring done) {
+  Browse b;
+  {
+    std::lock_guard lk(mu);
+    b = browse;
+  }
+  body.set("folder", b.folderId);
+  RemoteLink l;
+  bool web = IsWeb(b.deviceId);
+  if (web) l.name = WebName(b.deviceId);
+  else if (!LinkFor(b.deviceId, l)) return;
+  std::thread([this, b, l, web, op, body, done]() mutable {
+    std::string err;
+    if (web) {
+      body.set("op", op);
+      Json r;
+      if (auto e = relay::Control(WebClient(b.deviceId), body, r)) err = e.message;
+    } else {
+      RemoteClient c(l.host, l.port, l.fingerprint, l.token);
+      HttpResult r = c.Call("POST", "/api/v1/fs/" + op, &body);
+      if (!r.ok()) err = r.status == 501 ? "That device can't " + op + " files yet" : r.message();
+    }
+    if (err.empty()) App::I().Log(0, done + L" on " + Widen(l.name));
+    else Fail(err);
+    Reload();
+  }).detach();
+}
+
+void Remotes::Rename(const RemoteEntry& e, const std::string& newName) {
+  std::string path;
+  {
+    std::lock_guard lk(mu);
+    path = Join(browse.path, e.name);
+  }
+  FileOp("rename", Json::Object({{"path", path}, {"name", newName}}), L"Renamed " + Widen(e.name) + L" to " + Widen(newName));
+}
+
+void Remotes::Move(const RemoteEntry& e, const std::string& target) {
+  std::string path;
+  {
+    std::lock_guard lk(mu);
+    path = Join(browse.path, e.name);
+  }
+  std::string t = target.empty() || target[0] != '/' ? "/" + target : target;
+  while (t.size() > 1 && t.back() == '/') t.pop_back();
+  FileOp("move", Json::Object({{"path", path}, {"target", t}}), L"Moved " + Widen(e.name) + L" to " + Widen(t));
 }
 
 void Remotes::Cancel(int transferId) {

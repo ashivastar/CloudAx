@@ -29,10 +29,10 @@ export default function Dashboard() {
           <Empty icon="pair" title="No devices paired yet">
             <ol className="muted" style={{ textAlign: "left", maxWidth: 520, margin: "8px auto 18px", lineHeight: 1.8 }}>
               <li>Install and open <b>CloudAx for Windows</b> on your PC.</li>
-              <li>In the app, open <b>Pairing</b> and click <b>Create pairing code</b>.</li>
-              <li>Enter that code here on the Pair device page.</li>
+              <li>Tap <b>+</b> below → <b>Send pairing request</b>.</li>
+              <li>Accept the request on the PC (CloudAx → Pair a device). Or use a pairing code instead.</li>
             </ol>
-            <Link href="/pair" className="btn primary"><Icon name="pair" size={16} /> Pair a device</Link>
+            <Link href="/pair/#send" className="btn primary lg"><Icon name="pair" size={18} /> Pair a device</Link>
           </Empty>
         </div>
       </>
@@ -43,7 +43,7 @@ export default function Dashboard() {
   return (
     <>
       <PageHeader title="Dashboard" sub="Live status of your paired devices.">
-        <Link href="/pair" className="btn"><Icon name="plus" size={16} /> Pair device</Link>
+        <Link href="/pair/#receive" className="btn"><Icon name="plus" size={16} /> Pair device</Link>
         <Link href="/files" className="btn primary"><Icon name="folder" size={16} /> Open files</Link>
       </PageHeader>
 

@@ -49,7 +49,7 @@ struct NavItem {
   const wchar_t* glyph;
   const wchar_t* label;
 };
-const NavItem kNav[] = {{G_HOME, L"Overview"},       {G_FOLDER, L"Shared folders"}, {G_LINK, L"Pairing"},   {G_PEOPLE, L"Connected apps"},
+const NavItem kNav[] = {{G_HOME, L"Overview"},       {G_FOLDER, L"Shared folders"}, {G_LINK, L"Pair a device"},   {G_PEOPLE, L"Connected apps"},
                         {G_WIFI, L"Nearby devices"}, {G_HISTORY, L"Activity"},      {G_SETTINGS, L"Settings"}, {G_PHONE, L"Phones & devices"}};
 // Sidebar order (page ids): "Phones & devices" sits after "Connected apps".
 const int kNavOrder[] = {0, 1, 2, 3, 7, 4, 5, 6};
@@ -72,6 +72,7 @@ std::wstring PermLabel(const std::string& p) {
   if (p == "files.write") return L"Upload & edit";
   if (p == "files.delete") return L"Delete";
   if (p == "diagnostics") return L"Diagnostics";
+  if (p == "pairing") return L"Manage pairing";
   return Widen(p);
 }
 
@@ -409,6 +410,14 @@ void MainWindow::DrawSidebar() {
     D2D1_COLOR_F c = active ? (light_ ? p_.accent : p_.accentHover) : (hov ? p_.text : p_.text2);
     Text(kNav[i].glyph, {26, y, 46, y + 38}, fIcon_.Get(), c, Align::Left);
     Text(kNav[i].label, {56, y, kSide - 16, y + 38}, active ? fBold_.Get() : fBody_.Get(), c);
+    if (i == 2) {
+      int n = App::I().PendingRequests();
+      if (n) {
+        D2D1_RECT_F b{kSide - 46, y + 10, kSide - 22, y + 28};
+        Fill(b, p_.accent, 9);
+        Text(std::to_wstring(n), b, fSmall_.Get(), p_.white, Align::Center);
+      }
+    }
     if (i == 3) {
       size_t n;
       {
@@ -606,81 +615,295 @@ void MainWindow::PageFolders(float x, float& y, float w) {
 
 // ---------------------------------------------------------------------- Pairing
 
+void MainWindow::CopyRow(float x, float& y, float w, std::wstring_view label, std::wstring_view value, bool copy, IDWriteTextFormat* vf) {
+  Text(label, {x, y, x + 140, y + 36}, fBody_.Get(), p_.text3);
+  float cw = copy ? ButtonWidth(L"Copy", G_COPY) : 0;
+  Text(value, {x + 140, y, x + w - cw - 12, y + 36}, vf ? vf : fBold_.Get(), p_.text);
+  if (copy) Button({x + w - cw, y + 1, x + w, y + 35}, L"Copy", Btn::Normal, [this, v = std::wstring(value)] { CopyText(v); }, G_COPY);
+  y += 42;
+}
+
 void MainWindow::PagePairing(float x, float& y, float w) {
+  Header(x, y, w, L"Pair a device", L"Link this PC with your phone, Chromebox or another PC. Pairing is done once and can be removed any time.");
+
+  // segmented tabs
+  int pending = App::I().PendingRequests();
+  std::wstring t0 = L"Receive pairing request" + (pending ? L"  (" + std::to_wstring(pending) + L")" : std::wstring());
+  const wchar_t* labels[] = {t0.c_str(), L"Send pairing request"};
+  const wchar_t* glyphs[] = {L"\uE896", L"\uE898"};
+  float tw = (w - 8) / 2;
+  Fill({x, y, x + w, y + 52}, p_.panel2, 14);
+  for (int i = 0; i < 2; i++) {
+    D2D1_RECT_F r{x + 4 + i * tw, y + 4, x + 4 + (i + 1) * tw, y + 48};
+    bool on = pairTab_ == i, hov = Hover(r);
+    if (on) {
+      Fill(r, p_.panel, 11);
+      Stroke(r, p_.line, 11);
+    } else if (hov) {
+      Fill(r, Alpha(p_.panel, 0.5f), 11);
+    }
+    D2D1_COLOR_F c = on ? (light_ ? p_.accent : p_.accentHover) : p_.text2;
+    float lw = Measure(labels[i], fBold_.Get()) + 28;
+    float lx = r.left + (tw - lw) / 2;
+    Text(glyphs[i], {lx, r.top, lx + 22, r.bottom}, fIcon_.Get(), c);
+    Text(labels[i], {lx + 28, r.top, r.right, r.bottom}, on ? fBold_.Get() : fBody_.Get(), c);
+    AddHit(r, [this, i] {
+      pairTab_ = i;
+      InvalidateRect(hwnd_, nullptr, FALSE);
+    });
+  }
+  y += 70;
+  if (pairTab_ == 0) PairReceive(x, y, w);
+  else PairSend(x, y, w);
+}
+
+void MainWindow::PairReceive(float x, float& y, float w) {
   auto& app = App::I();
-  Header(x, y, w, L"Pair a browser or device", L"Pairing creates a trusted link between this PC and one app. It is done once.");
+  bool lan;
+  int lanPort;
   PairingCode pc;
+  std::vector<PairRequest> reqs;
   {
     std::lock_guard lk(app.mu);
+    lan = app.cfg.lanEnabled && app.lanRunning;
+    lanPort = app.cfg.lanPort;
     pc = app.pairing;
     if (!pc.code.empty() && NowMs() > pc.expiresAt) app.pairing = pc = {};
+    app.PruneRequestsLocked();
+    for (auto& r : app.requests)
+      if (r.state == 0) reqs.push_back(r);
   }
 
-  float h = pc.code.empty() ? 200.f : 260.f;
+  // --- requests first: they need an answer
+  if (!reqs.empty()) {
+    Text(L"Waiting for your answer", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
+    y += 32;
+    for (auto& r : reqs) {
+      float h = 92;
+      Card({x, y, x + w, y + h});
+      Stroke({x, y, x + w, y + h}, p_.accent, 14, 1.5f);
+      Fill({x + 18, y + 18, x + 58, y + 58}, Alpha(p_.accent, 0.14f), 10);
+      const wchar_t* g = r.platform == "android" ? G_PHONE : r.platform == "windows" ? G_PC : G_GLOBE;
+      Text(g, {x + 18, y + 18, x + 58, y + 58}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover, Align::Center);
+      float ab = ButtonWidth(L"Accept", L"\uE73E"), rb = ButtonWidth(L"Reject", G_CANCEL);
+      Button({x + w - 18 - ab, y + 28, x + w - 18, y + 64}, L"Accept", Btn::Primary, [this, id = r.id] {
+        std::string err;
+        if (!App::I().AnswerPairRequest(id, true, err)) MessageBoxW(hwnd_, Widen(err).c_str(), L"CloudAx", MB_ICONWARNING);
+        Remotes::I().RefreshNow();
+      }, L"\uE73E");
+      Button({x + w - 28 - ab - rb, y + 28, x + w - 28 - ab, y + 64}, L"Reject", Btn::Normal, [this, id = r.id] {
+        std::string err;
+        App::I().AnswerPairRequest(id, false, err);
+      }, G_CANCEL);
+      float right = x + w - 40 - ab - rb;
+      Text(Widen(r.name) + L" wants to pair", {x + 72, y + 14, right, y + 36}, fBold_.Get(), p_.text);
+      int64_t left = std::max<int64_t>(0, (r.expiresAt - NowMs()) / 1000);
+      Text(Widen(r.platform) + L" · from " + Widen(r.ip) + L" · " + std::to_wstring(left) + L" s left", {x + 72, y + 36, right, y + 56}, fSmall_.Get(),
+           p_.text3);
+      Text(L"Key " + Widen(r.fingerprint), {x + 72, y + 56, right, y + 76}, fSmall_.Get(), p_.text3);
+      y += h + 10;
+    }
+    Text(L"Only accept a device you are pairing right now. Compare the key with the one shown on that device.", {x, y, x + w, y + 22},
+         fSmall_.Get(), p_.text3);
+    y += 36;
+  }
+
+  // --- how others find this PC
+  std::vector<std::string> ips = SysInfo::LanIps();
+  std::string net = SysInfo::NetworkName();
+  float h = 34 + 42.f * (float)(std::max<size_t>(1, ips.size()) + 3) + 10;
   Card({x, y, x + w, y + h});
-  float cy = y + 22;
+  float cy = y + 18;
+  Text(L"This PC", {x + 20, cy, x + w - 20, cy + 22}, fH2_.Get(), p_.text);
+  cy += 34;
+  std::wstring name;
+  {
+    std::lock_guard lk(app.mu);
+    name = Widen(app.cfg.deviceName);
+  }
+  CopyRow(x + 20, cy, w - 40, L"Name", name, false);
+  if (ips.empty()) CopyRow(x + 20, cy, w - 40, L"IP address", L"Not connected to a network", false);
+  for (auto& ip : ips) CopyRow(x + 20, cy, w - 40, L"IP address", Widen(ip) + L":" + std::to_wstring(lanPort), true, fMono_.Get());
+  CopyRow(x + 20, cy, w - 40, L"Wi-Fi / network", net.empty() ? L"Unknown" : Widen(net), false);
+  CopyRow(x + 20, cy, w - 40, L"Device key", Widen(app.identity.fingerprint()), true, fMono_.Get());
+  y += h + 16;
+
+  if (!lan) {
+    Callout(x, y, w - 210, L"Other devices can't reach this PC yet: network access is off. Browsers on this PC work without it.", p_.warn, G_WIFI);
+    float bw = ButtonWidth(L"Allow on this network", G_WIFI);
+    Button({x + w - bw, y - 16 - 46, x + w, y - 16 - 8}, L"Allow on this network", Btn::Primary, [this] { ToggleLan(); }, G_WIFI);
+  } else if (fw_.blocked()) {
+    Callout(x, y, w - 130, L"Windows Firewall is blocking other devices from reaching this PC. Fix it once and devices on your Wi-Fi can connect.",
+            p_.warn, G_WARN);
+    float bw = ButtonWidth(L"Fix", G_SHIELD);
+    Button({x + w - bw, y - 16 - 46, x + w, y - 16 - 8}, L"Fix", Btn::Primary, [this] { FixFirewall(); }, G_SHIELD);
+  }
+
+  // --- pairing code
+  h = pc.code.empty() ? 168.f : 236.f;
+  Card({x, y, x + w, y + h});
+  cy = y + 18;
+  Text(L"Pairing code", {x + 20, cy, x + w - 20, cy + 22}, fH2_.Get(), p_.text);
+  cy += 30;
   if (pc.code.empty()) {
-    Text(L"No active code", {x, cy, x + w, cy + 26}, fH2_.Get(), p_.text, Align::Center);
-    cy += 32;
-    Text(L"Create a one-time code, then type it in the CloudAx web panel under Pair device.", {x + 30, cy, x + w - 30, cy + 22},
-         fBody_.Get(), p_.text2, Align::Center);
-    cy += 46;
+    Text(L"Or create a one-time code and type it on the other device, together with the IP address above.", {x + 20, cy, x + w - 20, cy + 22},
+         fBody_.Get(), p_.text2);
+    cy += 40;
     float bw = ButtonWidth(L"Create pairing code", G_ADD) + 10;
-    Button({x + (w - bw) / 2, cy, x + (w + bw) / 2, cy + 42}, L"Create pairing code", Btn::Primary, [] { App::I().NewPairingCode(); },
-           G_ADD);
+    Button({x + 20, cy, x + 20 + bw, cy + 42}, L"Create pairing code", Btn::Primary, [] { App::I().NewPairingCode(); }, G_ADD);
   } else {
-    Text(L"Pairing code", {x, cy, x + w, cy + 22}, fBody_.Get(), p_.text2, Align::Center);
-    cy += 28;
     std::wstring code = Widen(pc.code.substr(0, 4) + "-" + pc.code.substr(4));
     Text(code, {x, cy, x + w, cy + 70}, fCode_.Get(), p_.text, Align::Center);
-    cy += 78;
+    cy += 76;
     int64_t left = std::max<int64_t>(0, (pc.expiresAt - NowMs()) / 1000);
     wchar_t buf[64];
     swprintf_s(buf, L"Expires in %lld:%02lld · single use", left / 60, left % 60);
     Text(buf, {x, cy, x + w, cy + 22}, fBody_.Get(), left < 60 ? p_.warn : p_.text3, Align::Center);
-    cy += 40;
-    float b1 = ButtonWidth(L"Copy", G_COPY), b2 = ButtonWidth(L"New code", G_REFRESH), b3 = ButtonWidth(L"Cancel", G_CANCEL);
+    cy += 34;
+    float b1 = ButtonWidth(L"Copy code", G_COPY), b2 = ButtonWidth(L"New code", G_REFRESH), b3 = ButtonWidth(L"Cancel", G_CANCEL);
     float bx = x + (w - b1 - b2 - b3 - 20) / 2;
-    Button({bx, cy, bx + b1, cy + 38}, L"Copy", Btn::Normal, [this, code] { CopyText(code); }, G_COPY);
+    Button({bx, cy, bx + b1, cy + 38}, L"Copy code", Btn::Normal, [this, c = Widen(pc.code.substr(0, 4) + "-" + pc.code.substr(4))] { CopyText(c); }, G_COPY);
     bx += b1 + 10;
     Button({bx, cy, bx + b2, cy + 38}, L"New code", Btn::Normal, [] { App::I().NewPairingCode(); }, G_REFRESH);
     bx += b2 + 10;
     Button({bx, cy, bx + b3, cy + 38}, L"Cancel", Btn::Ghost, [] { App::I().CancelPairing(); }, G_CANCEL);
   }
-  y += h + 18;
+  y += h + 16;
 
-  if (!app.lanRunning) {
-    Callout(x, y, w - 210,
-            L"Pairing a phone? Phones reach this PC over Wi-Fi, which is off right now. Browsers on this PC work without it.",
-            p_.warn, G_PHONE);
-    float bw = ButtonWidth(L"Allow on this network", G_WIFI);
-    Button({x + w - bw, y - 16 - 46, x + w, y - 16 - 8}, L"Allow on this network", Btn::Primary, [this] { ToggleLan(); }, G_WIFI);
-  } else if (fw_.blocked()) {
-    Callout(x, y, w - 130, L"Windows Firewall is blocking phones from reaching this PC. Fix it once and phones on your home Wi-Fi can connect.",
-            p_.warn, G_WARN);
-    float bw = ButtonWidth(L"Fix", G_SHIELD);
-    Button({x + w - bw, y - 16 - 46, x + w, y - 16 - 8}, L"Fix", Btn::Primary, [this] { FixFirewall(); }, G_SHIELD);
-  } else {
-    Callout(x, y, w, L"Phones on this Wi-Fi find this PC automatically in the CloudAx Android app. Check that the key it shows matches this PC's fingerprint.",
-            p_.ok, G_PHONE);
+  if (reqs.empty()) {
+    Callout(x, y, w,
+            L"Waiting for requests. On the other device open CloudAx → Pair a device → Send pairing request and pick this PC. "
+            L"It shows up here to accept or reject.",
+            p_.accent, G_INFO);
   }
-
-  Text(L"How it works", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
-  y += 30;
-  const wchar_t* steps[] = {
-      L"1.  Browser on this PC: open http://127.0.0.1:47100. Chromebox or another computer: open https://<this PC's IP>:47102 (Settings shows it).",
-      L"2.  Go to Pair device and type the code shown above. Phones use the CloudAx app instead.",
-      L"3.  The new app starts read-only. Allow uploads or deletes for it under Connected apps.",
-  };
-  for (auto s : steps) {
-    Text(s, {x, y, x + w, y + 24}, fBody_.Get(), p_.text2);
-    y += 28;
-  }
-  y += 10;
   Callout(x, y, w,
-          L"Codes expire after 5 minutes, work once, and are cancelled after 5 wrong tries. Only pair apps you control — "
-          L"pairing never happens automatically.",
+          L"New devices start read-only. Allow uploads or deletes under Connected apps. Codes expire after 5 minutes, requests after 2.",
           p_.warn, G_SHIELD);
+}
+
+void MainWindow::PairSend(float x, float& y, float w) {
+  auto& app = App::I();
+  auto& R = Remotes::I();
+  std::vector<Peer> peers;
+  std::vector<RemoteLink> links;
+  {
+    std::lock_guard lk(app.mu);
+    peers = app.peers;
+    links = app.cfg.remotes;
+  }
+  std::vector<ScanHit> hits;
+  std::vector<Outgoing> out;
+  {
+    std::lock_guard lk(R.mu);
+    hits = R.scan;
+    out = R.outgoing;
+  }
+  // discovery + scan, one row per device
+  struct Row {
+    std::string id, name, platform, fp, ip;
+    int port;
+  };
+  std::vector<Row> rows;
+  for (auto& p : peers) rows.push_back({p.id, p.name, p.platform, p.fingerprint, p.ip, p.tlsPort});
+  for (auto& h : hits)
+    if (std::none_of(rows.begin(), rows.end(), [&](const Row& r) { return r.id == h.id; }))
+      rows.push_back({h.id, h.name, h.platform, h.fingerprint, h.ip, h.port});
+
+  bool scanning = R.scanning;
+  float sb = ButtonWidth(scanning ? L"Scanning…" : L"Scan network", scanning ? G_REFRESH : L"\uE721");
+  Text(L"Devices on this network", {x, y, x + w - sb - 20, y + 38}, fH2_.Get(), p_.text);
+  Button({x + w - sb, y, x + w, y + 38}, scanning ? L"Scanning…" : L"Scan network", Btn::Normal, [] { Remotes::I().Scan(); },
+         scanning ? G_REFRESH : L"\uE721", !scanning);
+  y += 50;
+  if (rows.empty()) {
+    Empty(x, y, w, G_WIFI, scanning ? L"Scanning this network…" : L"No other CloudAx devices found yet",
+          L"Open CloudAx on the other device (phone: turn on Share), then press Scan network.");
+  }
+  for (auto& r : rows) {
+    bool paired = std::any_of(links.begin(), links.end(), [&](const RemoteLink& l) { return l.deviceId == r.id; });
+    float h = 72;
+    Card({x, y, x + w, y + h});
+    const wchar_t* g = r.platform == "android" ? G_PHONE : r.platform == "windows" ? G_PC : G_GLOBE;
+    Fill({x + 18, y + 16, x + 58, y + 56}, Alpha(p_.accent, 0.14f), 10);
+    Text(g, {x + 18, y + 16, x + 58, y + 56}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover, Align::Center);
+    float b1 = ButtonWidth(L"Send request", L"\uE898"), b2 = ButtonWidth(L"Use code", G_LINK);
+    bool ready = r.port > 0 && !paired;
+    if (!paired) {
+      Button({x + w - 18 - b1, y + 18, x + w - 18, y + 54}, L"Send request", Btn::Primary,
+             [ip = r.ip, port = r.port, fp = r.fp] { Remotes::I().SendRequest(ip, port, fp); }, L"\uE898", ready);
+      Button({x + w - 28 - b1 - b2, y + 18, x + w - 28 - b1, y + 54}, L"Use code", Btn::Normal,
+             [this, r] { PairRemote(r.ip, r.port, r.fp, r.name); }, G_LINK, ready);
+    }
+    float right = x + w - 40 - b1 - b2;
+    Text(Widen(r.name), {x + 72, y + 14, right, y + 36}, fBold_.Get(), p_.text);
+    std::wstring sub = Widen(r.platform) + L" · " + Widen(r.ip) +
+                       (paired ? L" · already paired" : r.port > 0 ? L" · ready" : L" · not accepting connections (phone: turn on Share)");
+    Text(sub, {x + 72, y + 36, right, y + 56}, fSmall_.Get(), paired ? p_.ok : r.port > 0 ? p_.text3 : p_.warn);
+    y += h + 10;
+  }
+  y += 8;
+
+  // by address
+  float h = 120;
+  Card({x, y, x + w, y + h});
+  Text(L"Pair by IP address", {x + 20, y + 18, x + w - 20, y + 40}, fH2_.Get(), p_.text);
+  Text(L"Not in the list? Type the address the other device shows under Pair a device → Receive pairing request (e.g. 192.168.1.23:47102). "
+       L"Add its pairing code, or leave the code empty to send a request.",
+       {x + 20, y + 44, x + w - 220, y + 104}, fBody_.Get(), p_.text2, Align::Left, true, false);
+  float bw = ButtonWidth(L"Enter IP address", G_ADD);
+  Button({x + w - 20 - bw, y + 42, x + w - 20, y + 80}, L"Enter IP address", Btn::Primary, [this] { PairByAddress(); }, G_ADD);
+  y += h + 16;
+
+  if (!out.empty()) {
+    Text(L"Sent requests", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
+    y += 32;
+    for (auto& o : out) {
+      float rh = 60;
+      Card({x, y, x + w, y + rh});
+      const wchar_t* st[] = {L"Connecting…", L"Waiting — accept it on the other device", L"Paired", L"Rejected", L"Failed"};
+      D2D1_COLOR_F col = o.state == 2 ? p_.ok : o.state >= 3 ? p_.bad : p_.accent;
+      Dot(x + 26, y + rh / 2, 5, col);
+      Text(Widen(o.name) + L"  ·  " + Widen(o.host) + L":" + std::to_wstring(o.port), {x + 44, y + 8, x + w - 20, y + 30}, fBold_.Get(), p_.text);
+      Text(o.error.empty() ? st[std::clamp(o.state, 0, 4)] : Widen(o.error), {x + 44, y + 30, x + w - 20, y + 52}, fSmall_.Get(),
+           o.state >= 3 ? p_.bad : p_.text3);
+      y += rh + 8;
+    }
+  }
+}
+
+void MainWindow::PairByAddress() {
+  auto a = InputBox(hwnd_, L"Pair by IP address", L"Address of the other device (shown on it under Receive pairing request), e.g. 192.168.1.23:47102");
+  if (!a || a->empty()) return;
+  std::string s = Narrow(*a), host;
+  int port = 47102;
+  if (s.rfind("https://", 0) == 0) s = s.substr(8);
+  while (!s.empty() && (s.back() == '/' || s.back() == ' ')) s.pop_back();
+  while (!s.empty() && s.front() == ' ') s.erase(s.begin());
+  size_t c = s.rfind(':');
+  if (c != std::string::npos && s.find(':') == c) {
+    host = s.substr(0, c);
+    port = atoi(s.c_str() + c + 1);
+  } else {
+    host = s;
+  }
+  if (host.empty() || port <= 0 || port > 65535) {
+    MessageBoxW(hwnd_, L"That doesn't look like an address.", L"CloudAx", MB_ICONWARNING);
+    return;
+  }
+  auto code = InputBox(hwnd_, L"Pairing code (optional)",
+                       L"Pairing code shown on the other device. Leave it empty to send a pairing request instead, then accept it there.");
+  if (!code) return;
+  if (code->empty()) {
+    Remotes::I().SendRequest(host, port, "");
+    return;
+  }
+  HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+  std::string seenName, seen, err;
+  bool ok = Remotes::I().Probe(host, port, seenName, seen, err) && Remotes::I().Pair(host, port, seen, Narrow(*code), err);
+  SetCursor(old);
+  if (!ok) MessageBoxW(hwnd_, (L"Pairing failed:\n\n" + Widen(err)).c_str(), L"CloudAx", MB_ICONWARNING);
+  else MessageBoxW(hwnd_, (L"Paired with " + Widen(seenName) + L".").c_str(), L"CloudAx", MB_ICONINFORMATION);
+  InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 // ---------------------------------------------------------------------- Connected apps
@@ -695,12 +918,12 @@ void MainWindow::PageApps(float x, float& y, float w) {
   }
   if (clients.empty()) {
     Empty(x, y, w, G_PEOPLE, L"No apps paired yet", L"Go to Pairing to connect your browser to this PC.");
-    float bw = ButtonWidth(L"Go to Pairing", G_LINK);
-    Button({x + (w - bw) / 2, y, x + (w + bw) / 2, y + 38}, L"Go to Pairing", Btn::Primary, [this] { Navigate(2); }, G_LINK);
+    float bw = ButtonWidth(L"Pair a device", G_LINK);
+    Button({x + (w - bw) / 2, y, x + (w + bw) / 2, y + 38}, L"Pair a device", Btn::Primary, [this] { Navigate(2); }, G_LINK);
     y += 50;
     return;
   }
-  static const char* perms[] = {"files.read", "files.write", "files.delete", "diagnostics"};
+  static const char* perms[] = {"files.read", "files.write", "files.delete", "diagnostics", "pairing"};
   for (auto& c : clients) {
     float h = 132;
     Card({x, y, x + w, y + h});
@@ -725,6 +948,8 @@ void MainWindow::PageApps(float x, float& y, float w) {
     // permission chips
     float px = x + 72, py = y + 86;
     for (auto p : perms) {
+      // "Manage pairing" lets a browser (e.g. a Chromebox) pair devices for this PC; phones have their own screen.
+      if (std::string(p) == "pairing" && c.platform != "web" && c.platform != "chromeos") continue;
       bool on = c.can(p);
       std::wstring label = PermLabel(p);
       float cw = Measure(label, fSmall_.Get()) + (on ? 40 : 26);
@@ -987,13 +1212,13 @@ void MainWindow::PageRemotes(float x, float& y, float w) {
     status = R.status;
   }
 
-  float bw = ButtonWidth(L"Pair by address", G_ADD);
-  Button({x + w - bw, y + 2, x + w, y + 38}, L"Pair by address", Btn::Normal, [this] { PairRemote("", 0, "", ""); }, G_ADD);
+  float bw = ButtonWidth(L"Pair a device", G_ADD);
+  Button({x + w - bw, y + 2, x + w, y + 38}, L"Pair a device", Btn::Normal, [this] { pairTab_ = 1; Navigate(2); }, G_ADD);
   Header(x, y, w - bw - 20, L"Phones & devices", L"Open folders that your phones and other devices (e.g. a Chromebox) share with this PC.");
 
   if (links.empty()) {
     Empty(x, y, w, G_PHONE, L"No phones paired yet",
-          L"On the phone: CloudAx → Share → turn on Share folders, add a folder, then create a pairing code.");
+          L"Pair a device → Send pairing request, pick the phone and accept on the phone. Its shared folders then show up here.");
   }
   for (auto& l : links) {
     RemoteStatus s = status[l.deviceId];
@@ -1121,8 +1346,8 @@ void MainWindow::PageBrowse(float x, float& y, float w) {
   bx -= b1;
   Button({bx, y + 2, bx + b1, y + 38}, L"Refresh", Btn::Normal, [] { Remotes::I().Reload(); }, G_REFRESH);
   bx -= b2 + 10;
-  Button({bx, y + 2, bx + b2, y + 38}, L"New folder", Btn::Normal, [this] {
-    auto n = InputBox(hwnd_, L"New folder", L"Name of the new folder on the phone:");
+  Button({bx, y + 2, bx + b2, y + 38}, L"New folder", Btn::Normal, [this, device] {
+    auto n = InputBox(hwnd_, L"New folder", L"Name of the new folder on " + device + L":");
     if (n && !n->empty()) Remotes::I().Mkdir(Narrow(*n));
   }, G_ADD, canWrite);
   bx -= b3 + 10;
@@ -1132,7 +1357,7 @@ void MainWindow::PageBrowse(float x, float& y, float w) {
     DWORD o = 0;
     dlg->GetOptions(&o);
     dlg->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-    dlg->SetTitle(L"Choose files to send to the phone");
+    dlg->SetTitle(L"Choose files to send");
     if (FAILED(dlg->Show(hwnd_))) return;
     ComPtr<IShellItemArray> items;
     if (FAILED(dlg->GetResults(&items))) return;
@@ -1151,7 +1376,8 @@ void MainWindow::PageBrowse(float x, float& y, float w) {
 
   if (!canWrite || !canDelete)
     Callout(x, y, w,
-            readOnly ? L"This folder is read-only on the phone." : L"Some actions are off. On the phone: CloudAx → Share → allow “Upload & edit” / “Delete” for this PC.",
+            readOnly ? L"This folder is shared read-only by " + device + L"."
+                     : L"Some actions are off. On the phone: CloudAx → Share → allow “Upload & edit” / “Delete” for this PC.",
             p_.accent, G_INFO);
   if (!b.error.empty()) Callout(x, y, w, Widen(b.error), p_.bad, G_WARN);
 
@@ -1164,11 +1390,11 @@ void MainWindow::PageBrowse(float x, float& y, float w) {
   float ry = y + 6;
   auto row = [&](const wchar_t* glyph, std::wstring name, std::wstring meta, std::function<void()> open) {
     D2D1_RECT_F r{x + 6, ry, x + w - 6, ry + 46};
-    if (open && Hover({r.left, r.top, r.right - 240, r.bottom})) Fill(r, p_.panel2, 8);
+    if (open && Hover({r.left, r.top, r.right - 330, r.bottom})) Fill(r, p_.panel2, 8);
     Text(glyph, {x + 18, ry, x + 44, ry + 46}, fIcon_.Get(), glyph == G_FOLDER ? (light_ ? p_.accent : p_.accentHover) : p_.text3);
-    Text(name, {x + 52, ry, x + w - 420, ry + 46}, fBody_.Get(), p_.text);
-    Text(meta, {x + w - 410, ry, x + w - 190, ry + 46}, fSmall_.Get(), p_.text3, Align::Right);
-    if (open) AddHit({r.left, r.top, r.right - 240, r.bottom}, std::move(open));
+    Text(name, {x + 52, ry, x + w - 520, ry + 46}, fBody_.Get(), p_.text);
+    Text(meta, {x + w - 510, ry, x + w - 280, ry + 46}, fSmall_.Get(), p_.text3, Align::Right);
+    if (open) AddHit({r.left, r.top, r.right - 330, r.bottom}, std::move(open));
   };
   if (b.path != "/") {
     std::string up = b.path.substr(0, b.path.find_last_of('/'));
@@ -1185,15 +1411,24 @@ void MainWindow::PageBrowse(float x, float& y, float w) {
       row(L"\uE8A5", Widen(e.name), meta, nullptr);
     float bxr = x + w - 18;
     float db = 34;
-    Button({bxr - db, ry + 6, bxr, ry + 40}, L"", Btn::Ghost, [this, e] {
-      std::wstring q = L"Delete \"" + Widen(e.name) + L"\" on the phone?\n\nAndroid deletes it permanently (no recycle bin).";
+    Button({bxr - db, ry + 6, bxr, ry + 40}, L"", Btn::Ghost, [this, e, device] {
+      std::wstring q = L"Delete \"" + Widen(e.name) + L"\" on " + device + L"?\n\nIt is deleted permanently (no recycle bin).";
       if (MessageBoxW(hwnd_, q.c_str(), L"CloudAx", MB_YESNO | MB_ICONWARNING) == IDYES) Remotes::I().Remove(e);
     }, G_DELETE, canDelete);
-    if (!e.dir) {
-      float dw = ButtonWidth(L"Download", L"\uE896");
+    float dw = ButtonWidth(L"Download", L"\uE896");
+    if (!e.dir)
       Button({bxr - db - 8 - dw, ry + 6, bxr - db - 8, ry + 40}, L"Download", Btn::Normal, [e] { Remotes::I().Download(e); }, L"\uE896",
              s.can("files.read"));
-    }
+    float mx = bxr - db - 8 - dw - 8;  // Move, then Rename, left of Download
+    Button({mx - db, ry + 6, mx, ry + 40}, L"", Btn::Ghost, [this, e, cur = b.path] {
+      auto t = InputBox(hwnd_, L"Move", L"Move \"" + Widen(e.name) + L"\" to which folder? (a path inside this shared folder, / is the top)",
+                        Widen(cur));
+      if (t && !t->empty() && Narrow(*t) != cur) Remotes::I().Move(e, Narrow(*t));
+    }, L"\uE8DE", canWrite);
+    Button({mx - 2 * db - 6, ry + 6, mx - db - 6, ry + 40}, L"", Btn::Ghost, [this, e] {
+      auto n = InputBox(hwnd_, L"Rename", L"New name:", Widen(e.name));
+      if (n && !n->empty() && Narrow(*n) != e.name) Remotes::I().Rename(e, Narrow(*n));
+    }, L"\uE8AC", canWrite);
     ry += 46;
   }
   y += h + 16;
@@ -1571,6 +1806,19 @@ LRESULT MainWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER: {
       static int ticks = 0;
       if ((page_ == 2 || page_ == 6) && ++ticks % 5 == 0) RefreshFirewall();
+      int pending = App::I().PendingRequests();
+      if (pending > lastPending_) {
+        if (!IsWindowVisible(hwnd_) || GetForegroundWindow() != hwnd_) {
+          nid_.uFlags = NIF_INFO;
+          wcscpy_s(nid_.szInfoTitle, L"Pairing request");
+          wcscpy_s(nid_.szInfo, L"A device wants to pair with this PC. Open CloudAx → Pair a device to accept or reject it.");
+          nid_.dwInfoFlags = NIIF_INFO;
+          Shell_NotifyIconW(NIM_MODIFY, &nid_);
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+      }
+      if (pending != lastPending_) InvalidateRect(hwnd_, nullptr, FALSE);
+      lastPending_ = pending;
       if (page_ == 0 || page_ == 2 || page_ == 3 || page_ == 4 || page_ == 6 || page_ == 7) InvalidateRect(hwnd_, nullptr, FALSE);
       return 0;
     }

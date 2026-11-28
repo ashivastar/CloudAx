@@ -1,5 +1,6 @@
 #include "App.h"
 
+#include <algorithm>
 #include <fstream>
 
 #include "Util.h"
@@ -74,7 +75,12 @@ std::optional<std::pair<Client, std::string>> App::CompletePairing(const std::st
     return std::nullopt;
   }
   pairing = {};  // single use
+  auto r = AddClientLocked(name, fingerprint, platform);
+  Log(0, L"Paired with " + Widen(r.first.name) + L" (read-only access)");
+  return r;
+}
 
+std::pair<Client, std::string> App::AddClientLocked(const std::string& name, const std::string& fingerprint, const std::string& platform) {
   std::string token = Base64Url(RandomBytes(32));
   Client c;
   c.id = "cli-" + HexEncode(RandomBytes(6));
@@ -87,8 +93,148 @@ std::optional<std::pair<Client, std::string>> App::CompletePairing(const std::st
   c.pairedAt = c.lastSeen = NowMs();
   cfg.clients.push_back(c);
   SaveLocked();
-  Log(0, L"Paired with " + Widen(c.name) + L" (read-only access)");
-  return std::make_pair(c, token);
+  return {c, token};
+}
+
+static std::string Clean(const std::string& s, size_t max) {
+  std::string o;
+  for (unsigned char ch : s)
+    if (ch >= 0x20 && ch != 0x7f) o += (char)ch;
+  return o.substr(0, max);
+}
+
+static std::string Platform(const std::string& p) {
+  return p == "android" || p == "windows" || p == "chromeos" ? p : "web";
+}
+
+void App::PruneRequestsLocked() {
+  int64_t now = NowMs();
+  std::erase_if(requests, [&](const PairRequest& r) { return now > r.expiresAt; });
+  std::erase_if(reserved, [&](const Reserved& r) { return now > r.expiresAt; });
+}
+
+int App::PendingRequests() {
+  std::lock_guard lk(mu);
+  PruneRequestsLocked();
+  int n = 0;
+  for (auto& r : requests) n += r.state == 0;
+  return n;
+}
+
+std::string App::AddPairRequest(PairRequest r, std::string& error) {
+  r.name = Clean(r.name, 80);
+  r.platform = Platform(r.platform);
+  r.fingerprint = Clean(r.fingerprint, 64);
+  r.deviceId = Clean(r.deviceId, 64);
+  if (r.name.empty() || r.fingerprint.size() < 8) {
+    error = "name and fingerprint are required";
+    return {};
+  }
+  if (r.fingerprint == identity.fingerprint()) {
+    error = "A device can't pair with itself";
+    return {};
+  }
+  std::lock_guard lk(mu);
+  PruneRequestsLocked();
+  // one open request per key; a new one replaces the old
+  std::erase_if(requests, [&](const PairRequest& x) { return x.state == 0 && x.fingerprint == r.fingerprint; });
+  int pending = 0;
+  for (auto& x : requests) pending += x.state == 0;
+  if (pending >= 5) {
+    error = "This PC already has 5 pairing requests waiting. Try again in a couple of minutes.";
+    return {};
+  }
+  r.id = "req-" + HexEncode(RandomBytes(6));
+  r.secret = Base64Url(RandomBytes(24));
+  r.createdAt = NowMs();
+  r.expiresAt = r.createdAt + 2 * 60 * 1000;
+  r.state = 0;
+  requests.push_back(r);
+  Log(0, Widen(r.name) + L" wants to pair (from " + Widen(r.ip) + L"). Accept or reject it under Pair a device.");
+  return r.secret;
+}
+
+bool App::AnswerPairRequest(const std::string& id, bool accept, std::string& error) {
+  std::lock_guard lk(mu);
+  PruneRequestsLocked();
+  for (auto& r : requests) {
+    if (r.id != id) continue;
+    if (r.state != 0) {
+      error = "This request was already answered.";
+      return false;
+    }
+    if (!accept) {
+      r.state = 2;
+      Log(0, L"Rejected the pairing request from " + Widen(r.name));
+      return true;
+    }
+    auto [c, token] = AddClientLocked(r.name, r.fingerprint, r.platform);
+    r.state = 1;
+    r.token = token;
+    r.clientId = c.id;
+    r.expiresAt = NowMs() + 2 * 60 * 1000;  // time for the requester to collect it
+    if (r.backPort > 0 && !r.backToken.empty() && !r.deviceId.empty()) {
+      RemoteLink l;
+      l.deviceId = r.deviceId;
+      l.name = r.name;
+      for (const char* suffix : {" (Android)", " (Windows)", " (ChromeOS)"}) {
+        size_t n = strlen(suffix);
+        if (l.name.size() > n && l.name.compare(l.name.size() - n, n, suffix) == 0) l.name.resize(l.name.size() - n);
+      }
+      l.platform = r.platform;
+      l.host = r.ip;
+      l.port = r.backPort;
+      l.fingerprint = r.fingerprint;
+      l.token = r.backToken;
+      l.pairedAt = NowMs();
+      // Already linked to that device's key: keep the address that works.
+      bool known = std::any_of(cfg.remotes.begin(), cfg.remotes.end(),
+                               [&](const RemoteLink& x) { return x.deviceId == l.deviceId && x.fingerprint == l.fingerprint; });
+      if (!known) {
+        cfg.remotes.push_back(l);
+        SaveLocked();
+      }
+      Log(0, L"Paired with " + Widen(r.name) + L" both ways — you can open its shared folders too");
+    } else {
+      Log(0, L"Paired with " + Widen(r.name) + L" (read-only access)");
+    }
+    return true;
+  }
+  error = "That request has expired.";
+  return false;
+}
+
+std::string App::ReserveClient(const std::string& name, const std::string& fingerprint, const std::string& platform) {
+  std::string token = Base64Url(RandomBytes(32));
+  Reserved r;
+  r.client.id = "cli-" + HexEncode(RandomBytes(6));
+  r.client.name = Clean(name, 80);
+  r.client.fingerprint = Clean(fingerprint, 64);
+  r.client.platform = Platform(platform);
+  r.client.tokenHash = Sha256Hex(token);
+  r.client.permissions = {"files.read", "diagnostics"};
+  r.expiresAt = NowMs() + 3 * 60 * 1000;
+  std::lock_guard lk(mu);
+  PruneRequestsLocked();
+  reserved.push_back(r);
+  return token;
+}
+
+void App::ActivateReserved(const std::string& token, bool keep) {
+  std::string h = Sha256Hex(token);
+  std::lock_guard lk(mu);
+  for (auto it = reserved.begin(); it != reserved.end(); ++it) {
+    if (it->client.tokenHash != h) continue;
+    if (keep) {
+      Client c = it->client;
+      c.pairedAt = c.lastSeen = NowMs();
+      std::erase_if(cfg.clients, [&](const Client& x) { return x.fingerprint == c.fingerprint && x.platform == c.platform; });
+      cfg.clients.push_back(c);
+      SaveLocked();
+    }
+    reserved.erase(it);
+    return;
+  }
 }
 
 void App::Log(int level, const std::wstring& text) {

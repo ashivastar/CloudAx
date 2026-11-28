@@ -103,6 +103,8 @@ Guards on every request:
 |---|---|---|---|
 | GET | `/api/v1/info` | — | `{ service, protocol, id, name, platform, appVersion, fingerprint }` |
 | POST | `/api/v1/pair` | — | `{ code, name, fingerprint, platform? }` → `201 { token, clientId, device }`. Code: 8 chars, 5 min, single use, 5 tries. `platform`: `web` (default) or `android`, `windows`, `chromeos`. |
+| POST | `/api/v1/pair/request` | — | Pairing without a code (6.4): `{ name, fingerprint, platform, deviceId?, back? }` → `202 { id, expiresIn }` |
+| GET | `/api/v1/pair/request?id` | — | `{ state: "pending" \| "rejected" }` or `{ state: "accepted", token, clientId, device }` (once); `404` when expired |
 | GET | `/api/v1/device` | ✓ | `Device` record (+ `uptimeMs`) with this client's `permissions` |
 | GET | `/api/v1/folders` | ✓ | `SharedFolder[]` with web access on |
 | GET | `/api/v1/fs/list?folder&path` | files.read | `FileEntry[]`; `id` = `folderId:/path` |
@@ -115,6 +117,8 @@ Guards on every request:
 | POST | `/api/v1/fs/delete` | files.delete | `{ folder, path }` → Recycle Bin |
 | GET | `/api/v1/peers` | ✓ | Devices seen by LAN discovery |
 | POST | `/api/v1/unpair` | ✓ | Client removes its own pairing |
+| GET | `/api/v1/pairing` | pairing | The PC's pairing screen for a browser (6.4): addresses, Wi-Fi name, code, requests, nearby devices, sent requests |
+| POST | `/api/v1/pairing/{code,answer,scan,send}` | pairing | Create/cancel a code; accept/reject a request; scan the network; pair the PC with a device (`{ host, port, fingerprint?, code? }`) |
 | PUT | `/api/v1/relay/shares` | ✓ | Browser shares: `{ folders: [{ id, name, readOnly }] }` (see 6.3) |
 | GET | `/api/v1/relay/next` | ✓ | Browser shares: next job, long-poll up to 25 s; `204` when none |
 | POST | `/api/v1/relay/done` | ✓ | Browser shares: `{ id, ok, status?, error?, result? }` |
@@ -159,6 +163,30 @@ are passed on; downloads are staged in `%LOCALAPPDATA%\CloudAx\relay` and delete
 
 The PC waits 30 s for a job to be picked up (then `504`) and gives up on file jobs after 30 min. A browser that
 hasn't polled for 40 s is offline and its folders disappear. Sharing stops when the tab closes.
+
+### 6.4 Pairing requests (no code) and the Pair a device screen
+
+Every app has **Pair a device** with two tabs:
+
+- **Receive pairing request** shows this device's IP address and port (with Copy), the Wi-Fi name, its key, an optional
+  one-time code, and requests from other devices with **Accept** / **Reject**.
+- **Send pairing request** lists CloudAx devices on the network (multicast discovery, plus a **Scan** that tries TCP 47102
+  on every address of the local /24 and asks `/api/v1/info`) and pairs with one by request or by code, or by a typed IP address.
+
+A request is `POST /api/v1/pair/request` to the other device over its pinned TLS listener. The receiver keeps it in memory for
+2 minutes (at most 5 waiting, one per key, never from its own key) and shows the sender's name, IP and key. The sender polls
+`GET /api/v1/pair/request?id=<secret>` every 2 s; `id` is a random secret only the sender knows. Accepting registers the sender
+as a client with the usual read-only permissions; the answer (token, client id, device) is handed out once.
+
+**Two-way pairing.** A sender that accepts connections itself adds `back: { port, token }`: a client it has *reserved* for
+the receiver (pinned to the key it saw). If the request is accepted, the receiver also stores a link to
+`https://<sender ip>:<port>` with that token and the sender activates the reserved client — one Accept pairs both
+directions. If the request is rejected or expires, the reservation is dropped. An existing link to the same key is kept.
+
+**Browsers.** A browser can send a request to the PC it is served from (no `back`). It can't receive one, so a Chromebox
+receives *through the PC*: with the **Manage pairing** permission (off by default, granted on the PC under Connected apps) the
+panel shows the PC's addresses, Wi-Fi name and code, answers the PC's requests, and asks the PC to pair with devices
+(`/api/v1/pairing/*`). Devices paired that way are linked to the PC, so their folders reach the Chromebox through the hub (6.3).
 
 ## 7. LAN discovery (implemented in the Windows, Android and ChromeOS apps)
 

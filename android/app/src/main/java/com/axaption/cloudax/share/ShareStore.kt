@@ -26,11 +26,30 @@ data class PhoneClient(
 
 data class PairCode(val code: String, val expiresAt: Long, val attempts: Int = 0)
 
+/** A device asking to pair without a code (protocol 6.4). Accepted or rejected on this phone. */
+data class PairRequest(
+    val id: String,            // public, used to answer
+    val secret: String,        // known only to the requester
+    val name: String,
+    val platform: String,
+    val fingerprint: String,
+    val deviceId: String,
+    val ip: String,
+    val backPort: Int,         // the requester also lets this phone in (two-way pairing) ...
+    val backToken: String?,    // ... with this token
+    val createdAt: Long,
+    val expiresAt: Long,
+    val state: Int = 0,        // 0 pending, 1 accepted, 2 rejected
+    val token: String? = null,
+    val clientId: String? = null,
+)
+
 data class ShareState(
     val enabled: Boolean = false,
     val dirs: List<SharedDir> = emptyList(),
     val clients: List<PhoneClient> = emptyList(),
     val code: PairCode? = null,
+    val requests: List<PairRequest> = emptyList(),
     val serverPort: Int = 0,
     val serverError: String? = null,
 )
@@ -109,8 +128,13 @@ class ShareStore(context: Context) {
             update(persist = false) { it.copy(code = if (attempts >= 5) null else c.copy(attempts = attempts)) }
             return Result.failure(IllegalArgumentException(if (attempts >= 5) "Too many wrong attempts. Create a new code on the phone." else "Wrong pairing code."))
         }
-        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val token = Base64.encodeToString(raw, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val (client, token) = newClient(name, fingerprint, platform)
+        update { it.copy(code = null, clients = it.clients + client) }
+        return Result.success(client to token)
+    }
+
+    private fun newClient(name: String, fingerprint: String, platform: String): Pair<PhoneClient, String> {
+        val token = randomToken(32)
         val now = System.currentTimeMillis()
         val client = PhoneClient(
             id = "cli-" + ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) },
@@ -123,8 +147,80 @@ class ShareStore(context: Context) {
             pairedAt = now,
             lastSeen = now,
         )
-        update { it.copy(code = null, clients = it.clients + client) }
-        return Result.success(client to token)
+        return client to token
+    }
+
+    // ------------------------------------------------------------ pairing requests (no code)
+
+    private fun prune(s: ShareState): ShareState {
+        val now = System.currentTimeMillis()
+        return s.copy(requests = s.requests.filter { now <= it.expiresAt })
+    }
+
+    /** Returns the secret the requester polls with. */
+    @Synchronized
+    fun addRequest(name: String, platform: String, fingerprint: String, deviceId: String, ip: String, backPort: Int, backToken: String?): Result<String> {
+        val clean = { s: String, n: Int -> s.filter { it >= ' ' && it != '\u007f' }.take(n) }
+        val nm = clean(name, 80)
+        val fp = clean(fingerprint, 64)
+        if (nm.isBlank() || fp.length < 8) return Result.failure(IllegalArgumentException("name and fingerprint are required"))
+        if (fp == com.axaption.cloudax.core.Identity.fingerprint) return Result.failure(IllegalArgumentException("A device can't pair with itself"))
+        var s = prune(current)
+        s = s.copy(requests = s.requests.filterNot { it.state == 0 && it.fingerprint == fp })
+        if (s.requests.count { it.state == 0 } >= 5) return Result.failure(IllegalStateException("This phone already has 5 pairing requests waiting. Try again in a couple of minutes."))
+        val now = System.currentTimeMillis()
+        val r = PairRequest(
+            id = "req-" + randomToken(6), secret = randomToken(24), name = nm,
+            platform = if (platform in setOf("windows", "android", "chromeos")) platform else "web",
+            fingerprint = fp, deviceId = clean(deviceId, 64), ip = ip, backPort = backPort, backToken = backToken,
+            createdAt = now, expiresAt = now + 120_000,
+        )
+        update(persist = false) { s.copy(requests = s.requests + r) }
+        return Result.success(r.secret)
+    }
+
+    /** Accepts or rejects; on accept registers the client and returns the request (for two-way pairing). */
+    @Synchronized
+    fun answer(id: String, accept: Boolean): Result<PairRequest> {
+        val s = prune(current)
+        val r = s.requests.find { it.id == id } ?: return Result.failure(IllegalStateException("That request has expired."))
+        if (r.state != 0) return Result.failure(IllegalStateException("This request was already answered."))
+        if (!accept) {
+            update(persist = false) { st -> st.copy(requests = st.requests.map { if (it.id == id) it.copy(state = 2) else it }) }
+            return Result.success(r.copy(state = 2))
+        }
+        val (client, token) = newClient(r.name, r.fingerprint, r.platform)
+        val done = r.copy(state = 1, token = token, clientId = client.id, expiresAt = System.currentTimeMillis() + 120_000)
+        update { st -> st.copy(clients = st.clients + client, requests = st.requests.map { if (it.id == id) done else it }) }
+        return Result.success(done)
+    }
+
+    /** What the requester sees when it polls; accepted/rejected answers are handed out once. */
+    @Synchronized
+    fun collect(secret: String): Pair<PairRequest, PhoneClient?>? {
+        val s = prune(current)
+        val r = s.requests.find { MessageDigest.isEqual(it.secret.toByteArray(), secret.toByteArray()) } ?: return null
+        if (r.state != 0) update(persist = false) { st -> st.copy(requests = st.requests.filter { it.id != r.id }) }
+        return r to s.clients.find { it.id == r.clientId }
+    }
+
+    // ------------------------------------------------------------ clients reserved for a device this phone asked (two-way pairing)
+
+    private val reserved = HashMap<String, Pair<PhoneClient, Long>>() // token hash -> client, expiry
+
+    @Synchronized
+    fun reserve(name: String, fingerprint: String, platform: String): String {
+        val (client, token) = newClient(name, fingerprint, platform)
+        val now = System.currentTimeMillis()
+        reserved.entries.removeIf { it.value.second < now }
+        reserved[client.tokenHash] = client to now + 180_000
+        return token
+    }
+
+    @Synchronized
+    fun activate(token: String, keep: Boolean) {
+        val c = reserved.remove(sha256Hex(token))?.first ?: return
+        if (keep) update { s -> s.copy(clients = s.clients.filterNot { it.fingerprint == c.fingerprint } + c) }
     }
 
     fun clientForToken(token: String): PhoneClient? {
@@ -135,6 +231,8 @@ class ShareStore(context: Context) {
     fun touch(id: String) = update(persist = false) { s -> s.copy(clients = s.clients.map { if (it.id == id) it.copy(lastSeen = System.currentTimeMillis()) else it }) }
 
     companion object {
+        fun randomToken(bytes: Int): String =
+            Base64.encodeToString(ByteArray(bytes).also { SecureRandom().nextBytes(it) }, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         fun sha256Hex(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 }

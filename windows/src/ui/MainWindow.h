@@ -56,6 +56,10 @@ class MainWindow {
   void PageBrowse(float x, float& y, float w);
   void TransfersPanel(float x, float& y, float w);
   void PairRemote(std::string host, int port, std::string fingerprint, std::string name);
+  void PairReceive(float x, float& y, float w);
+  void PairSend(float x, float& y, float w);
+  void PairByAddress();
+  void CopyRow(float x, float& y, float w, std::wstring_view label, std::wstring_view value, bool copy, IDWriteTextFormat* vf = nullptr);
   void Header(float x, float& y, float w, std::wstring_view title, std::wstring_view sub);
 
   // primitives
@@ -115,6 +119,8 @@ class MainWindow {
   float W_ = 0, H_ = 0;
 
   int page_ = 0;
+  int pairTab_ = 0;  // 0 receive, 1 send
+  int lastPending_ = 0;
   float scroll_[8] = {};
   float maxScroll_ = 0;
   D2D1_POINT_2F mouse_{-1, -1};

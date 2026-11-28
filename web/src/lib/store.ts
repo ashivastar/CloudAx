@@ -232,6 +232,25 @@ function updateTransfer(id: string, patch: Partial<Transfer>) {
   set((s) => ({ transfers: s.transfers.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
 }
 
+function browserName() {
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "Browser";
+  const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /CrOS/.test(ua) ? "ChromeOS" : /Mac/.test(ua) ? "macOS" : "Linux";
+  return `${browser} on ${os} (web panel)`;
+}
+
+function addLink(base: string, token: string, clientId: string, dev: Device) {
+  const device: Device = { ...dev, presence: "online", lastSeen: Date.now() };
+  const link: Link = { deviceId: device.id, agentUrl: base, token, clientId, pairedAt: Date.now(), lastDevice: device };
+  set((s) => ({
+    links: [...s.links.filter((l) => l.deviceId !== device.id), link],
+    devices: [...s.devices.filter((d) => d.id !== device.id), device],
+  }));
+  notify("info", `Paired with ${device.name}. This browser has read-only access until you allow more on that device.`);
+  void pollOne(link);
+  return device;
+}
+
 // ---------------------------------------------------------------- actions
 
 export const actions = {
@@ -251,19 +270,30 @@ export const actions = {
     const clean = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (clean.length !== 8) throw new Error("Pairing codes have 8 characters, like K7QD-29XF");
     const me = await getWebIdentity();
-    const ua = navigator.userAgent;
-    const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "Browser";
-    const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /CrOS/.test(ua) ? "ChromeOS" : /Mac/.test(ua) ? "macOS" : "Linux";
-    const r = await agent.pair(base, { code: clean, name: `${browser} on ${os} (web panel)`, fingerprint: me.fingerprint });
-    const device: Device = { ...r.device, presence: "online", lastSeen: Date.now() };
-    const link: Link = { deviceId: device.id, agentUrl: base, token: r.token, clientId: r.clientId, pairedAt: Date.now(), lastDevice: device };
-    set((s) => ({
-      links: [...s.links.filter((l) => l.deviceId !== device.id), link],
-      devices: [...s.devices.filter((d) => d.id !== device.id), device],
-    }));
-    notify("info", `Paired with ${device.name}. This browser has read-only access until you allow more on that device.`);
-    void pollOne(link);
-    return device;
+    const r = await agent.pair(base, { code: clean, name: browserName(), fingerprint: me.fingerprint });
+    return addLink(base, r.token, r.clientId, r.device);
+  },
+  /** Pairs without a code: the PC shows the request and the user accepts it there (or on a browser allowed to manage pairing). */
+  async requestPair(agentUrl: string, onWaiting?: () => void, cancelled?: () => boolean) {
+    const base = agentUrl.replace(/\/+$/, "");
+    const me = await getWebIdentity();
+    const { id } = await agent.pairRequest(base, { name: browserName(), fingerprint: me.fingerprint, platform: "web" });
+    onWaiting?.();
+    const until = Date.now() + 130_000;
+    while (Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (cancelled?.()) throw new Error("Canceled");
+      let st;
+      try {
+        st = await agent.pairStatus(base, id);
+      } catch (e) {
+        if ((e as AgentError).status === 404) break;
+        continue;
+      }
+      if (st.state === "rejected") throw new Error("The PC rejected the request.");
+      if (st.state === "accepted" && st.token && st.clientId && st.device) return addLink(base, st.token, st.clientId, st.device);
+    }
+    throw new Error("No answer from the PC (requests expire after 2 minutes).");
   },
   async forgetDevice(deviceId: string) {
     const link = state.links.find((l) => l.deviceId === deviceId);

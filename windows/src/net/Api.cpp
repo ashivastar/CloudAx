@@ -384,6 +384,162 @@ void Pair(HttpRequest& req, HttpResponse& res) {
   res.SetJson(201, Json::Object({{"token", token}, {"clientId", client.id}, {"device", DeviceJson(client)}}));
 }
 
+// ------------------------------------------------------------------ pairing requests (6.4)
+
+void PairRequestPost(HttpRequest& req, HttpResponse& res) {
+  Json b;
+  if (!ParseBody(req, res, b)) return;
+  PairRequest r;
+  r.name = b.str("name");
+  r.platform = b.str("platform");
+  r.fingerprint = b.str("fingerprint");
+  r.deviceId = b.str("deviceId");
+  r.ip = req.peerIp;
+  // Two-way pairing only makes sense for devices on the network (not the loopback panel).
+  if (req.secure && b["back"].isObject()) {
+    int64_t port = b["back"]["port"].asInt();
+    std::string token = b["back"].str("token");
+    if (port > 0 && port < 65536 && token.size() >= 16 && token.size() <= 128) {
+      r.backPort = (int)port;
+      r.backToken = token;
+    }
+  }
+  std::string err;
+  std::string secret = App::I().AddPairRequest(r, err);
+  if (secret.empty()) return res.SetError(err.rfind("This PC already", 0) == 0 ? 429 : 400, err);
+  res.SetJson(202, Json::Object({{"id", secret}, {"expiresIn", 120}}));
+}
+
+void PairRequestGet(HttpRequest& req, HttpResponse& res) {
+  std::string secret = req.param("id");
+  auto& app = App::I();
+  Client c;
+  std::string token, state;
+  {
+    std::lock_guard lk(app.mu);
+    app.PruneRequestsLocked();
+    auto it = std::find_if(app.requests.begin(), app.requests.end(),
+                           [&](const PairRequest& r) { return !secret.empty() && ConstantTimeEquals(r.secret, secret); });
+    if (it == app.requests.end()) return res.SetError(404, "No such pairing request (it may have expired)");
+    if (it->state == 0) return res.SetJson(200, Json::Object({{"state", "pending"}}));
+    if (it->state == 2) {
+      app.requests.erase(it);
+      return res.SetJson(200, Json::Object({{"state", "rejected"}}));
+    }
+    token = it->token;
+    for (auto& k : app.cfg.clients)
+      if (k.id == it->clientId) c = k;
+    app.requests.erase(it);  // collected once
+  }
+  if (c.id.empty()) return res.SetError(404, "The pairing was removed on this PC");
+  res.SetJson(200, Json::Object({{"state", "accepted"}, {"token", token}, {"clientId", c.id}, {"device", DeviceJson(c)}}));
+}
+
+// The pairing screen, for a paired browser with the "pairing" permission (e.g. a Chromebox):
+// lets it receive requests and pair devices on this PC's behalf.
+Json PeerJson(const std::string& id, const std::string& name, const std::string& platform, const std::string& fp, const std::string& ip,
+              int port) {
+  return Json::Object({{"id", id}, {"name", name}, {"platform", platform}, {"fingerprint", fp}, {"ip", ip}, {"tlsPort", port}});
+}
+
+void PairingGet(HttpResponse& res) {
+  auto& app = App::I();
+  Json reqs = Json::Array(), addrs = Json::Array(), out = Json::Array(), nearList = Json::Array();
+  Json code;
+  int64_t expires = 0;
+  bool lan;
+  int lanPort;
+  std::string name;
+  std::vector<std::string> pairedIds;
+  {
+    std::lock_guard lk(app.mu);
+    app.PruneRequestsLocked();
+    if (!app.pairing.code.empty() && NowMs() < app.pairing.expiresAt) {
+      code = app.pairing.code;
+      expires = app.pairing.expiresAt;
+    }
+    for (auto& r : app.requests)
+      if (r.state == 0)
+        reqs.push(Json::Object({{"id", r.id}, {"name", r.name}, {"platform", r.platform}, {"fingerprint", r.fingerprint}, {"ip", r.ip},
+                                {"createdAt", r.createdAt}, {"expiresAt", r.expiresAt}}));
+    lan = app.cfg.lanEnabled && app.lanRunning;
+    lanPort = app.cfg.lanPort;
+    name = app.cfg.deviceName;
+    for (auto& r : app.cfg.remotes) pairedIds.push_back(r.deviceId);
+    for (auto& p : app.peers)
+      if (p.tlsPort > 0 && std::find(pairedIds.begin(), pairedIds.end(), p.id) == pairedIds.end())
+        nearList.push(PeerJson(p.id, p.name, p.platform, p.fingerprint, p.ip, p.tlsPort));
+  }
+  for (auto& ip : SysInfo::LanIps()) addrs.push(ip);
+  auto& R = Remotes::I();
+  bool scanning = R.scanning;
+  {
+    std::lock_guard lk(R.mu);
+    for (auto& o : R.outgoing)
+      out.push(Json::Object({{"id", o.id}, {"name", o.name}, {"host", o.host}, {"port", o.port}, {"state", o.state}, {"error", o.error}, {"at", o.at}}));
+    for (auto& h : R.scan) {
+      bool dup = std::find(pairedIds.begin(), pairedIds.end(), h.id) != pairedIds.end();
+      for (auto& n : nearList.items()) dup = dup || n.str("id") == h.id;
+      if (!dup) nearList.push(PeerJson(h.id, h.name, h.platform, h.fingerprint, h.ip, h.port));
+    }
+  }
+  res.SetJson(200, Json::Object({{"name", name},
+                                 {"fingerprint", app.identity.fingerprint()},
+                                 {"code", code},
+                                 {"codeExpiresAt", expires},
+                                 {"lan", lan},
+                                 {"port", lanPort},
+                                 {"addresses", addrs},
+                                 {"network", SysInfo::NetworkName()},
+                                 {"requests", reqs},
+                                 {"outgoing", out},
+                                 {"nearby", nearList},
+                                 {"scanning", scanning}}));
+}
+
+void PairingPost(const Client& c, const std::string& what, HttpRequest& req, HttpResponse& res) {
+  Json b;
+  if (!ParseBody(req, res, b)) return;
+  auto& app = App::I();
+  if (what == "code") {
+    if (b["cancel"].asBool()) {
+      app.CancelPairing();
+      return res.SetJson(200, Json::Object({{"ok", true}}));
+    }
+    std::string code = app.NewPairingCode();
+    app.Log(0, W(c.name) + L" created a pairing code for this PC");
+    return res.SetJson(200, Json::Object({{"code", code}}));
+  }
+  if (what == "answer") {
+    std::string err;
+    if (!app.AnswerPairRequest(b.str("id"), b["accept"].asBool(), err)) return res.SetError(409, err);
+    Remotes::I().RefreshNow();
+    return res.SetJson(200, Json::Object({{"ok", true}}));
+  }
+  if (what == "scan") {
+    Remotes::I().Scan();
+    return res.SetJson(202, Json::Object({{"ok", true}}));
+  }
+  if (what == "send") {
+    std::string host = b.str("host");
+    int64_t port = b["port"].asInt(47102);
+    if (host.empty() || host.size() > 64 || host.find_first_not_of("0123456789abcdefABCDEF.:") != std::string::npos || port <= 0 || port > 65535)
+      return res.SetError(400, "Give an IP address, like 192.168.1.23");
+    std::string code = b.str("code");
+    if (code.empty()) {
+      Remotes::I().SendRequest(host, (int)port, b.str("fingerprint"));
+      return res.SetJson(202, Json::Object({{"ok", true}}));
+    }
+    std::string name, seen, err;
+    if (!Remotes::I().Probe(host, (int)port, name, seen, err)) return res.SetError(502, err);
+    if (!b.str("fingerprint").empty() && b.str("fingerprint") != seen)
+      return res.SetError(409, "The device at that address presented a different key than it announced. Not pairing.");
+    if (!Remotes::I().Pair(host, (int)port, seen, code, err)) return res.SetError(403, err);
+    return res.SetJson(200, Json::Object({{"ok", true}, {"name", name}}));
+  }
+  res.SetError(404, "Unknown endpoint");
+}
+
 void Folders(const Client& c, HttpResponse& res) {
   auto& app = App::I();
   Json arr = Json::Array();
@@ -606,7 +762,8 @@ void Peers(HttpResponse& res) {
   std::lock_guard lk(app.mu);
   Json arr = Json::Array();
   for (auto& p : app.peers)
-    arr.push(Json::Object({{"id", p.id}, {"name", p.name}, {"platform", p.platform}, {"fingerprint", p.fingerprint}, {"ip", p.ip}, {"lastSeen", p.lastSeen}}));
+    arr.push(Json::Object({{"id", p.id}, {"name", p.name}, {"platform", p.platform}, {"fingerprint", p.fingerprint}, {"ip", p.ip},
+                           {"tlsPort", p.tlsPort}, {"lastSeen", p.lastSeen}}));
   res.SetJson(200, arr);
 }
 
@@ -661,6 +818,8 @@ void HandleApi(HttpRequest& req, HttpResponse& res) {
   const std::string& m = req.method;
   if (p == "/api/v1/info" && m == "GET") return Info(res);
   if (p == "/api/v1/pair" && m == "POST") return Pair(req, res);
+  if (p == "/api/v1/pair/request" && m == "POST") return PairRequestPost(req, res);
+  if (p == "/api/v1/pair/request" && m == "GET") return PairRequestGet(req, res);
   if (p == "/api/v1/fs/download" && m == "GET") return Download(req, res);
 
   auto client = Authenticate(req);
@@ -682,6 +841,11 @@ void HandleApi(HttpRequest& req, HttpResponse& res) {
   if (p == "/api/v1/relay/data" && m == "PUT") return relay::HandleDataPut(*client, req, res);
   if (p == "/api/v1/relay/data" && m == "GET") return relay::HandleDataGet(*client, req, res);
   if (p == "/api/v1/unpair" && m == "POST") return Unpair(*client, res);
+  if (p == "/api/v1/pairing" || p.rfind("/api/v1/pairing/", 0) == 0) {
+    if (!client->can("pairing")) return res.SetError(403, "This browser may not manage pairing. Allow “Manage pairing” for it on the PC under Connected apps.");
+    if (p == "/api/v1/pairing" && m == "GET") return PairingGet(res);
+    if (m == "POST") return PairingPost(*client, p.substr(16), req, res);
+  }
   res.SetError(404, "Unknown endpoint");
 }
 

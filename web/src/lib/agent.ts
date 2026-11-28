@@ -56,6 +56,25 @@ export interface AgentInfo {
 
 type DeviceWire = Device & { uptimeMs?: number };
 
+export interface PairReq { id: string; name: string; platform: string; fingerprint: string; ip: string; createdAt: number; expiresAt: number }
+export interface PairOut { id: number; name: string; host: string; port: number; state: number; error: string; at: number }
+export interface PairNear { id: string; name: string; platform: string; fingerprint: string; ip: string; tlsPort: number }
+/** GET /api/v1/pairing: the PC's pairing screen, for a browser with the "pairing" permission. */
+export interface PairingInfo {
+  name: string;
+  fingerprint: string;
+  code: string | null;
+  codeExpiresAt: number;
+  lan: boolean;
+  port: number;
+  addresses: string[];
+  network: string;
+  requests: PairReq[];
+  outgoing: PairOut[];
+  nearby: PairNear[];
+  scanning: boolean;
+}
+
 async function call<T>(base: string, path: string, opts: { token?: string; method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
   let res: Response;
   try {
@@ -87,6 +106,14 @@ export const agent = {
   info: (base: string) => call<AgentInfo>(base, "/api/v1/info", { timeoutMs: 4000 }),
   pair: (base: string, body: { code: string; name: string; fingerprint: string }) =>
     call<{ token: string; clientId: string; device: DeviceWire }>(base, "/api/v1/pair", { method: "POST", body }),
+  pairRequest: (base: string, body: { name: string; fingerprint: string; platform: string }) =>
+    call<{ id: string; expiresIn: number }>(base, "/api/v1/pair/request", { method: "POST", body }),
+  pairStatus: (base: string, id: string) =>
+    call<{ state: "pending" | "accepted" | "rejected"; token?: string; clientId?: string; device?: DeviceWire }>(
+      base, `/api/v1/pair/request?id=${encodeURIComponent(id)}`, { timeoutMs: 6000 }),
+  pairing: (base: string, token: string) => call<PairingInfo>(base, "/api/v1/pairing", { token, timeoutMs: 6000 }),
+  pairingPost: (base: string, token: string, what: "code" | "answer" | "scan" | "send", body: unknown) =>
+    call<{ ok?: boolean; code?: string; name?: string }>(base, `/api/v1/pairing/${what}`, { token, method: "POST", body, timeoutMs: 20000 }),
   device: (base: string, token: string) => call<DeviceWire>(base, "/api/v1/device", { token, timeoutMs: 4000 }),
   folders: (base: string, token: string) => call<SharedFolder[]>(base, "/api/v1/folders", { token }),
   list: (base: string, token: string, folder: string, path: string) =>

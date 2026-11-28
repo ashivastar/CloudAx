@@ -105,7 +105,7 @@ function Files() {
         <div className="card">
           <Empty icon="folder" title="No paired devices">
             <p>Pair this browser with CloudAx on your PC to browse its shared folders.</p>
-            <Link href="/pair" className="btn primary">Pair a device</Link>
+            <Link href="/pair/#send" className="btn primary">Pair a device</Link>
           </Empty>
         </div>
       </>

@@ -100,8 +100,13 @@ internal fun Section(title: String) =
 @Composable
 internal fun Panel(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
     val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-    val shape = RoundedCornerShape(16.dp)
-    if (onClick != null) Card(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, colors = colors) { Box(Modifier.padding(16.dp)) { content() } }
+    val shape = RoundedCornerShape(20.dp)
+    if (onClick != null) {
+        val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        Card(onClick = onClick, modifier = modifier.fillMaxWidth().pressScale(source, 0.97f), shape = shape, colors = colors, interactionSource = source) {
+            Box(Modifier.padding(16.dp)) { content() }
+        }
+    }
     else Card(modifier = modifier.fillMaxWidth(), shape = shape, colors = colors) { Box(Modifier.padding(16.dp)) { content() } }
 }
 
@@ -173,16 +178,13 @@ internal fun Confirm(title: String, text: String, confirm: String, onDismiss: ()
 fun HomeScreen(model: AppModel, nav: Nav, bottom: @Composable () -> Unit) {
     val peers by model.discovery.peers.collectAsState()
     val links = model.links
-    val unpaired = peers.filter { p -> p.platform != "android" && links.none { it.deviceId == p.id } }
+    val unpaired = peers.filter { p -> links.none { it.deviceId == p.id } }
 
     Scaffold(
         topBar = { TopBar("CloudAx", "Your private device network") },
         bottomBar = bottom,
-        floatingActionButton = {
-            ExtendedFloatingActionButton(onClick = { nav.push(Screen.Pair()) }, icon = { Ic(R.drawable.ic_link, MaterialTheme.colorScheme.onPrimaryContainer) }, text = { Text("Pair a PC") })
-        },
     ) { pad ->
-        LazyColumn(contentPadding = PaddingValues(16.dp, pad.calculateTopPadding(), 16.dp, pad.calculateBottomPadding() + 88.dp)) {
+        LazyColumn(contentPadding = PaddingValues(16.dp, pad.calculateTopPadding(), 16.dp, pad.calculateBottomPadding() + 16.dp)) {
             item { Section("My devices") }
             if (links.isEmpty()) {
                 item {
@@ -192,8 +194,10 @@ fun HomeScreen(model: AppModel, nav: Nav, bottom: @Composable () -> Unit) {
                             Spacer(Modifier.height(10.dp))
                             Text("No devices paired yet", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(6.dp))
-                            Text("Open CloudAx on your Windows PC, turn on “Allow phones and devices on this network”, then pair it here.",
-                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Tap + below → Send pairing request, pick your PC and accept on the PC. Or let the PC send the request: + → Receive pairing request.",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { nav.push(Screen.Pair(1)) }) { Text("Pair a device") }
                         }
                     }
                 }
@@ -207,14 +211,14 @@ fun HomeScreen(model: AppModel, nav: Nav, bottom: @Composable () -> Unit) {
             if (unpaired.isEmpty()) {
                 item {
                     Text(
-                        if (peers.isEmpty()) "Looking for CloudAx devices… If your PC doesn't appear, pair it by address instead."
+                        if (peers.isEmpty()) "Looking for CloudAx devices… If your PC doesn't appear, tap + → Send pairing request → Scan."
                         else "All CloudAx devices on this network are already paired.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(4.dp),
                     )
                 }
             }
             items(unpaired, key = { "peer-" + it.id }) { p ->
-                PeerRow(p) { nav.push(Screen.Pair(p.id)) }
+                PeerRow(p) { model.sendRequest(p.ip, p.tlsPort, p.fingerprint); nav.push(Screen.Pair(1)) }
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -255,120 +259,7 @@ private fun PeerRow(p: Peer, onPair: () -> Unit) {
                 Text(if (p.tlsPort > 0) "${p.ip} · ready to pair" else "${p.ip} · network access is off on this PC",
                     style = MaterialTheme.typography.bodySmall, color = if (p.tlsPort > 0) MaterialTheme.colorScheme.onSurfaceVariant else Warn)
             }
-            TextButton(onClick = onPair) { Text("Pair") }
-        }
-    }
-}
-
-// ================================================================ Pair
-
-@Composable
-fun PairScreen(model: AppModel, nav: Nav, peerId: String?) {
-    val peers by model.discovery.peers.collectAsState()
-    val peer = peers.find { it.id == peerId }
-    val scope = rememberCoroutineScope()
-
-    var address by remember { mutableStateOf("") }
-    var found by remember { mutableStateOf<Triple<String, Int, String>?>(null) } // host, port, fingerprint
-    var foundName by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf(TextFieldValue("")) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(peer?.id, peer?.tlsPort) {
-        if (peer != null && peer.tlsPort > 0) {
-            found = Triple(peer.ip, peer.tlsPort, peer.fingerprint)
-            foundName = peer.name
-        }
-    }
-
-    fun parseAddress(s: String): Pair<String, Int>? {
-        val t = s.trim().removePrefix("https://").trimEnd('/')
-        if (t.isEmpty()) return null
-        val v6 = Regex("""^\[(.+)](?::(\d+))?$""").find(t)
-        if (v6 != null) return v6.groupValues[1] to (v6.groupValues[2].toIntOrNull() ?: 47102)
-        val i = t.lastIndexOf(':')
-        return if (i > 0 && t.count { it == ':' } == 1) t.substring(0, i) to (t.substring(i + 1).toIntOrNull() ?: return null) else t to 47102
-    }
-
-    Scaffold(topBar = { TopBar("Pair a PC", onBack = nav.back) }) { pad ->
-        Column(Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (peer != null && peer.tlsPort == 0) {
-                Note("${peer.name} was found, but it isn't accepting phones yet. On the PC open CloudAx → Pairing and click “Allow on this network”.", Warn)
-            }
-            if (found == null) {
-                Text("Enter the PC's address", style = MaterialTheme.typography.titleMedium)
-                Text("Shown in CloudAx on the PC under Settings → Allow phones and devices on this network, e.g. 192.168.1.15:47102.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(address, { address = it; error = null }, label = { Text("Address") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-                Button(
-                    enabled = !busy && address.isNotBlank(),
-                    onClick = {
-                        val a = parseAddress(address)
-                        if (a == null) { error = "That doesn't look like an address"; return@Button }
-                        busy = true; error = null
-                        scope.launch {
-                            runCatching { model.probe(a.first, a.second, null) }
-                                .onSuccess { (info, seen) ->
-                                    if (info.optString("service") != "cloudax-agent" || seen != info.optString("fingerprint")) error = "That isn't a CloudAx device."
-                                    else { found = Triple(a.first, a.second, seen); foundName = info.optString("name") }
-                                }
-                                .onFailure { error = it.message }
-                            busy = false
-                        }
-                    },
-                ) { Text(if (busy) "Connecting…" else "Find PC") }
-            } else {
-                val (host, port, fp) = found!!
-                Panel {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Ic(R.drawable.ic_computer, MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(foundName.ifBlank { "CloudAx PC" }, style = MaterialTheme.typography.titleMedium)
-                                Text("$host:$port", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Text("Key fingerprint", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Fingerprint(fp)
-                        Text("Check that it matches the fingerprint on the PC's Overview page. This phone will only ever trust this key for this PC.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Text("On the PC: CloudAx → Pairing → Create pairing code. Then type it here.", style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { v ->
-                        // Auto-insert the dash, and keep the cursor at the end so typing never lands before it.
-                        val c = v.text.uppercase().filter { it.isLetterOrDigit() }.take(8)
-                        val f = if (c.length > 4) c.take(4) + "-" + c.drop(4) else c
-                        code = TextFieldValue(f, TextRange(f.length))
-                        error = null
-                    },
-                    label = { Text("Pairing code") }, placeholder = { Text("XXXX-XXXX") }, singleLine = true,
-                    textStyle = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, keyboardType = KeyboardType.Ascii),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    enabled = !busy && code.text.count { it.isLetterOrDigit() } == 8,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        busy = true; error = null
-                        scope.launch {
-                            runCatching { model.pair(host, port, fp, code.text) }
-                                .onSuccess { nav.replace(Screen.Device(it.deviceId)) }
-                                .onFailure { error = it.message }
-                            busy = false
-                        }
-                    },
-                ) { Text(if (busy) "Pairing…" else "Pair") }
-                if (peer == null) TextButton(onClick = { found = null; code = TextFieldValue("") }) { Text("Use a different address") }
-            }
-            error?.let { Note(it, MaterialTheme.colorScheme.error) }
-            Note("A newly paired phone can only browse and download. Allow uploads and deletes for it on the PC under Connected apps.")
+            TextButton(onClick = onPair, enabled = p.tlsPort > 0) { Text("Send request") }
         }
     }
 }
@@ -482,11 +373,14 @@ fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
     var reload by remember { mutableStateOf(0) }
     var menuFor by remember { mutableStateOf<Entry?>(null) }
     var renameFor by remember { mutableStateOf<Entry?>(null) }
+    var moveFor by remember { mutableStateOf<Entry?>(null) }
     var deleteFor by remember { mutableStateOf<Entry?>(null) }
     var newFolder by remember { mutableStateOf(false) }
 
     val canWrite = folder != null && !folder.readOnly && s.permissions.contains("files.write")
     val canDelete = folder != null && !folder.readOnly && s.permissions.contains("files.delete")
+    // "via~…" / "web~…": a phone's or browser's folder that the PC passes on
+    val passedOn = screen.folderId.contains('~')
 
     LaunchedEffect(path, reload) {
         runCatching { model.list(link, screen.folderId, path) }
@@ -582,6 +476,7 @@ fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
                         }
                     }
                     MenuItem(R.drawable.ic_edit, "Rename", enabled = canWrite) { menuFor = null; renameFor = e }
+                    MenuItem(R.drawable.ic_swap, "Move to another folder", enabled = canWrite) { menuFor = null; moveFor = e }
                     MenuItem(R.drawable.ic_delete, "Delete", enabled = canDelete) { menuFor = null; deleteFor = e }
                     if (!canWrite || !canDelete) Text("Some actions are off: allow them for this phone on the PC under Connected apps.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
@@ -593,9 +488,18 @@ fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
     renameFor?.let { e ->
         TextPrompt("Rename", e.name, "Rename", { renameFor = null }) { n -> renameFor = null; act("Renamed") { rename(screen.folderId, joinPath(path, e.name), n) } }
     }
+    moveFor?.let { e ->
+        TextPrompt("Move to folder (/ is the top)", path, "Move", { moveFor = null }) { t ->
+            moveFor = null
+            val target = "/" + t.trim().trim('/')
+            if (target != path) act("Moved to $target") { move(screen.folderId, joinPath(path, e.name), target) }
+        }
+    }
     deleteFor?.let { e ->
-        Confirm("Delete ${e.name}?", "It goes to the Recycle Bin on ${link.name}.", "Delete", { deleteFor = null }) {
-            deleteFor = null; act("Moved to Recycle Bin") { delete(screen.folderId, joinPath(path, e.name)) }
+        val where = if (passedOn) "It's deleted on ${folder?.name?.substringBefore(" · ") ?: "that device"}, possibly permanently."
+                    else "It goes to the Recycle Bin on ${link.name}."
+        Confirm("Delete ${e.name}?", where, "Delete", { deleteFor = null }) {
+            deleteFor = null; act(if (passedOn) "Deleted" else "Moved to Recycle Bin") { delete(screen.folderId, joinPath(path, e.name)) }
         }
     }
     if (newFolder) TextPrompt("New folder", "", "Create", { newFolder = false }) { n -> newFolder = false; act("Folder created") { mkdir(screen.folderId, path, n) } }

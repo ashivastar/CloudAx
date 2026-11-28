@@ -50,18 +50,10 @@ import com.axaption.cloudax.share.PhoneClient
 import kotlinx.coroutines.delay
 
 @Composable
-fun ShareScreen(model: AppModel, bottom: @Composable () -> Unit) {
+fun ShareScreen(model: AppModel, bottom: @Composable () -> Unit, openPair: () -> Unit) {
     val s by model.share.state.collectAsState()
     val log by model.shareLog.collectAsState()
     var revoke by remember { mutableStateOf<PhoneClient?>(null) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(s.code) {
-        while (s.code != null) {
-            now = System.currentTimeMillis()
-            if (now > (s.code?.expiresAt ?: 0)) model.cancelPairingCode()
-            delay(1000)
-        }
-    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) model.addSharedDir(uri) }
 
     Scaffold(topBar = { TopBar("Share from this phone", "Let your PC open folders on this phone") }, bottomBar = bottom) { pad ->
@@ -117,31 +109,20 @@ fun ShareScreen(model: AppModel, bottom: @Composable () -> Unit) {
 
             item { Section("Pair a PC with this phone") }
             item {
-                Panel {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val code = s.code
-                        if (code == null) {
-                            Text("On the PC open CloudAx → Phones & devices → Pair, then enter the code you create here.",
-                                style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-                            Button(onClick = { model.newPairingCode() }, enabled = s.enabled && s.serverPort > 0) { Text("Create pairing code") }
-                            if (!s.enabled) Text("Turn on “Share folders” first.", style = MaterialTheme.typography.bodySmall, color = Warn)
-                        } else {
-                            Text("Pairing code", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(code.code.take(4) + "-" + code.code.drop(4), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 38.sp)
-                            val left = ((code.expiresAt - now) / 1000).coerceAtLeast(0)
-                            Text("Expires in ${left / 60}:${"%02d".format(left % 60)} · single use", style = MaterialTheme.typography.bodySmall,
-                                color = if (left < 60) Warn else MaterialTheme.colorScheme.onSurfaceVariant)
-                            TextButton(onClick = { model.cancelPairingCode() }) { Text("Cancel") }
+                Panel(onClick = openPair) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Ic(R.drawable.ic_download, MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Receive pairing request", style = MaterialTheme.typography.titleMedium)
+                            Text(if (s.requests.any { it.state == 0 }) "A device is waiting for your answer" else "Show this phone's IP address and pairing code, accept requests",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("This phone's key", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Fingerprint(Identity.fingerprint)
-                        Text("The PC shows this key before pairing. Make sure they match.", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
                 }
             }
 
-            item { Section("PCs that can open this phone") }
+            item { Section("Devices that can open this phone") }
             if (s.clients.isEmpty()) item {
                 Text("None yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding4())
             }
