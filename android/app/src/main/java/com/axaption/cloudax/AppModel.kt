@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.axaption.cloudax.core.Identity
 import com.axaption.cloudax.core.Link
 import com.axaption.cloudax.core.SecureStore
 import com.axaption.cloudax.net.Agent
@@ -208,7 +209,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
                 folders = (0 until f.length()).map { i ->
                     val o = f.getJSONObject(i)
                     Folder(o.getString("id"), o.optString("name"), o.optString("path"), o.optBoolean("readOnly"))
-                },
+                }.filterNot { it.id.startsWith("via~${Identity.deviceId}~") }, // our own folders, offered back by the PC
                 lastSeen = System.currentTimeMillis(),
             )
             val name = d.optString("name")

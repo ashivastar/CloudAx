@@ -40,6 +40,24 @@ The Windows app serves the web panel itself:
 4. **Pair device** → enter the code from CloudAx → Pairing on the PC. Then open **Files**.
 
 On the PC itself the same panel is at **http://127.0.0.1:47100** (no warning).
+
+**Share the Chromebox's folders too:** in the panel open **Share folders → Share a folder** and pick a folder
+(Chrome asks for permission). While that tab stays open, the PC (Phones & devices → *Browsers sharing with this PC*)
+and the phone (as "*browser* · *folder*" in the PC's folder list) can browse it, download, upload, create folders and delete.
+After Chrome restarts, click **Resume sharing** once.
+
+## All three devices together
+
+The Windows PC is the hub. Each device shares its own folders and sees the others':
+
+| Device | Shares its folders with | Opens folders of |
+|---|---|---|
+| Windows PC | Phone, browser (directly) | Phone (Phones & devices), browser (Browsers sharing with this PC) |
+| Android phone | PC directly; browser through the PC | PC, plus the browser's folders the PC passes on |
+| Chromebox (Chrome) | PC and phone through the PC (**Share folders** page) | PC, plus the phone's folders the PC passes on (**Files**) |
+
+Folders passed on by the PC show the owner's name, e.g. *"Λ Shiva · Camera"*, and keep the owner's rules (read-only,
+what the owner allowed the PC to do).
 The ChromeOS Linux app in `chromeos/` stays available as an alternative.
 
 **Later on axaption.com:** `npm run build` in `web/` produces plain files in `web/out/` that can be hosted anywhere
@@ -78,6 +96,11 @@ For panel development: `npm run dev` (http://localhost:3000, talks to the CloudA
 - Windows Firewall check with a one-click, UAC-approved fix (rules for Private networks only). The warning was tested;
   the Fix button's UAC flow itself was exercised by hand earlier with the same rules, not through the button.
 - Rename from the phone and from the PC is built but not yet tested.
+- Browser shares through the PC (relay): tested on this PC with Chrome's private storage as the shared folder — list,
+  download, upload (5 MB, SHA-256 matched on disk and back), duplicate upload 409, bad checksum 422, new folder,
+  rename, delete; 6–9 ms per operation. Not yet tested: Chrome's folder picker on a real Chromebox, a phone opening
+  browser folders, the PC's *Browsers sharing with this PC* screen, and the phone-folder proxy (ia~). Operations were
+  much slower while the sharing tab was hidden; keep the CloudAx tab visible for now.
 
 **Not yet**
 - Connections from outside the home network: needs the coordination server (connect.axaption.com) and NAT traversal.

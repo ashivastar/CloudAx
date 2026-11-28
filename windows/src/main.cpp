@@ -6,6 +6,7 @@
 #include "core/App.h"
 #include "core/Firewall.h"
 #include "core/Remotes.h"
+#include "net/Relay.h"
 #include "core/Util.h"
 #include "net/Api.h"
 #include "net/Discovery.h"
@@ -114,6 +115,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   Discovery discovery;
   discovery.Start();
   Remotes::I().Start();
+  relay::ClearTemp();  // leftovers from a previous run
 
   bool background = cmdLine && wcsstr(cmdLine, L"--background");
   MainWindow window;

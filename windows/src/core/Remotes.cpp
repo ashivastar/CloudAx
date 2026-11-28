@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "../net/Relay.h"
 #include "../net/Remote.h"
 #include "App.h"
 #include "FileService.h"
@@ -40,6 +41,15 @@ bool Remotes::LinkFor(const std::string& deviceId, RemoteLink& out) {
 }
 
 static std::string Join(const std::string& parent, const std::string& name) { return parent == "/" ? "/" + name : parent + "/" + name; }
+
+// Folders a *browser* shares through this PC have device ids "web~<clientId>" (see net/Relay).
+static bool IsWeb(const std::string& deviceId) { return deviceId.rfind("web~", 0) == 0; }
+static std::string WebClient(const std::string& deviceId) { return deviceId.substr(4); }
+static std::string WebName(const std::string& deviceId) {
+  for (auto& b : relay::Online())
+    if (b.clientId == WebClient(deviceId)) return b.clientName;
+  return "Browser";
+}
 
 // ------------------------------------------------------------ polling
 
@@ -236,21 +246,28 @@ void Remotes::Reload() {
     b.gen = ++browse.gen;
   }
   RemoteLink l;
-  if (!LinkFor(b.deviceId, l)) return;
+  if (!IsWeb(b.deviceId) && !LinkFor(b.deviceId, l)) return;
   std::thread([this, b, l] {
-    RemoteClient c(l.host, l.port, l.fingerprint, l.token);
-    HttpResult r = c.Call("GET", "/api/v1/fs/list?folder=" + RemoteClient::Encode(b.folderId) + "&path=" + RemoteClient::Encode(b.path));
     Json j;
     std::vector<RemoteEntry> list;
     std::string err;
-    if (r.ok() && Json::Parse(r.body, j)) {
+    bool got;
+    if (IsWeb(b.deviceId)) {
+      FsError e = relay::Control(WebClient(b.deviceId), Json::Object({{"op", "list"}, {"folder", b.folderId}, {"path", b.path}}), j);
+      got = !e;
+      err = e.message;
+    } else {
+      RemoteClient c(l.host, l.port, l.fingerprint, l.token);
+      HttpResult r = c.Call("GET", "/api/v1/fs/list?folder=" + RemoteClient::Encode(b.folderId) + "&path=" + RemoteClient::Encode(b.path));
+      got = r.ok() && Json::Parse(r.body, j);
+      if (!got) err = r.message();
+    }
+    if (got) {
       for (auto& x : j.items()) list.push_back({x.str("name"), x.str("kind") == "dir", (uint64_t)x["size"].asNumber(), x["modified"].asInt()});
       std::sort(list.begin(), list.end(), [](const RemoteEntry& a, const RemoteEntry& b2) {
         if (a.dir != b2.dir) return a.dir;
         return _stricmp(a.name.c_str(), b2.name.c_str()) < 0;
       });
-    } else {
-      err = r.message();
     }
     {
       std::lock_guard lk(mu);
@@ -288,7 +305,9 @@ void Remotes::Download(const RemoteEntry& e) {
     b = browse;
   }
   RemoteLink l;
-  if (!LinkFor(b.deviceId, l)) return;
+  bool web = IsWeb(b.deviceId);
+  if (web) l.name = WebName(b.deviceId);
+  else if (!LinkFor(b.deviceId, l)) return;
   RTransfer t;
   t.id = nextId_++;
   t.name = Widen(e.name);
@@ -299,7 +318,7 @@ void Remotes::Download(const RemoteEntry& e) {
     std::lock_guard lk(mu);
     transfers.insert(transfers.begin(), t);
   }
-  std::thread([this, b, l, e, id = t.id, cancel = t.cancel] {
+  std::thread([this, b, l, e, web, id = t.id, cancel = t.cancel] {
     auto update = [&](auto fn) {
       {
         std::lock_guard lk(mu);
@@ -308,6 +327,20 @@ void Remotes::Download(const RemoteEntry& e) {
       }
       App::I().Notify();
     };
+    if (web) {
+      std::wstring tmp;
+      uint64_t size = 0;
+      FsError fe = relay::Fetch(WebClient(b.deviceId), b.folderId, Join(b.path, e.name), tmp, size);
+      std::wstring dest = DownloadPath(e.name);
+      if (!fe && MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_COPY_ALLOWED)) {
+        update([&](RTransfer& x) { x.state = 1, x.done = x.total = size, x.savedTo = dest; });
+        App::I().Log(0, L"Downloaded " + Widen(e.name) + L" from " + Widen(l.name) + L" to " + dest);
+      } else {
+        if (!tmp.empty()) DeleteFileW(tmp.c_str());
+        update([&](RTransfer& x) { x.state = 2, x.error = fe ? fe.message : "Could not save the file"; });
+      }
+      return;
+    }
     RemoteClient c(l.host, l.port, l.fingerprint, l.token);
     Json body = Json::Object({{"folder", b.folderId}, {"path", Join(b.path, e.name)}});
     HttpResult r = c.Call("POST", "/api/v1/fs/ticket", &body);
@@ -334,7 +367,9 @@ void Remotes::Upload(const std::vector<std::wstring>& files) {
     b = browse;
   }
   RemoteLink l;
-  if (!LinkFor(b.deviceId, l)) return;
+  bool web = IsWeb(b.deviceId);
+  if (web) l.name = WebName(b.deviceId);
+  else if (!LinkFor(b.deviceId, l)) return;
   for (auto& f : files) {
     WIN32_FILE_ATTRIBUTE_DATA a{};
     if (!GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &a) || (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
@@ -351,7 +386,7 @@ void Remotes::Upload(const std::vector<std::wstring>& files) {
       std::lock_guard lk(mu);
       transfers.insert(transfers.begin(), t);
     }
-    std::thread([this, b, l, f, name, size, id = t.id, cancel = t.cancel] {
+    std::thread([this, b, l, f, name, size, web, id = t.id, cancel = t.cancel] {
       auto update = [&](auto fn) {
         {
           std::lock_guard lk(mu);
@@ -360,6 +395,17 @@ void Remotes::Upload(const std::vector<std::wstring>& files) {
         }
         App::I().Notify();
       };
+      if (web) {
+        FsError fe = relay::Store(WebClient(b.deviceId), b.folderId, b.path, Narrow(name), f, size);
+        if (!fe) {
+          update([&](RTransfer& x) { x.state = 1, x.done = x.total; });
+          App::I().Log(0, L"Uploaded " + name + L" to " + Widen(l.name));
+          Reload();
+        } else {
+          update([&](RTransfer& x) { x.state = 2, x.error = fe.message; });
+        }
+        return;
+      }
       // Hash first so the phone can verify what it stored.
       Sha256Stream h;
       HANDLE fh = CreateFileW(f.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -391,6 +437,15 @@ void Remotes::Mkdir(const std::string& name) {
     b = browse;
   }
   RemoteLink l;
+  if (IsWeb(b.deviceId)) {
+    std::thread([this, b, name] {
+      Json r;
+      if (auto e = relay::Control(WebClient(b.deviceId), Json::Object({{"op", "mkdir"}, {"folder", b.folderId}, {"path", b.path}, {"name", name}}), r))
+        Fail(e.message);
+      Reload();
+    }).detach();
+    return;
+  }
   if (!LinkFor(b.deviceId, l)) return;
   std::thread([this, b, l, name] {
     RemoteClient c(l.host, l.port, l.fingerprint, l.token);
@@ -408,6 +463,17 @@ void Remotes::Remove(const RemoteEntry& e) {
     b = browse;
   }
   RemoteLink l;
+  if (IsWeb(b.deviceId)) {
+    std::thread([this, b, e] {
+      Json r;
+      if (auto fe = relay::Control(WebClient(b.deviceId), Json::Object({{"op", "delete"}, {"folder", b.folderId}, {"path", Join(b.path, e.name)}}), r))
+        Fail(fe.message);
+      else
+        App::I().Log(1, L"Deleted " + Widen(e.name) + L" on " + Widen(WebName(b.deviceId)));
+      Reload();
+    }).detach();
+    return;
+  }
   if (!LinkFor(b.deviceId, l)) return;
   std::thread([this, b, l, e] {
     RemoteClient c(l.host, l.port, l.fingerprint, l.token);

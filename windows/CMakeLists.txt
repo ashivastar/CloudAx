@@ -34,6 +34,7 @@ add_executable(CloudAx WIN32
   src/net/Remote.cpp
   src/net/Tls.cpp
   src/net/WebPanel.cpp
+  src/net/Relay.cpp
   "${CMAKE_BINARY_DIR}/webres.cpp"
   "${CMAKE_BINARY_DIR}/webres.rc"
   src/ui/MainWindow.cpp

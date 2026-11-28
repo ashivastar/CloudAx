@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { actions, useStore } from "@/lib/store";
+import { useShares } from "@/lib/shares";
 import { Icon, type IconName } from "@/components/Icon";
 import { LogoMark } from "@/components/Logo";
 import { ago } from "@/lib/format";
@@ -12,6 +13,7 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
   { href: "/devices", label: "Devices", icon: "devices" },
   { href: "/files", label: "Files", icon: "folder" },
+  { href: "/share", label: "Share folders", icon: "folderPlus" },
   { href: "/transfers", label: "Transfers", icon: "transfer" },
   { href: "/sync", label: "Sync", icon: "sync" },
   { href: "/pair", label: "Pair device", icon: "pair" },
@@ -26,6 +28,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const devices = useStore((s) => s.devices);
   const active = useMemo(() => transfers.filter((t) => t.state === "active" || t.state === "hashing").length, [transfers]);
   const online = devices.filter((d) => d.presence !== "offline").length;
+  const sharing = useShares((s) => s.shares).filter((x) => x.permission === "granted").length;
 
   if (!ready) return <div className="loader">Loading CloudAx…</div>;
 
@@ -45,6 +48,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <Icon name={n.icon} size={18} />
               <span>{n.label}</span>
               {n.href === "/transfers" && active > 0 && <span className="count">{active}</span>}
+              {n.href === "/share" && sharing > 0 && <span className="count">{sharing}</span>}
             </Link>
           ))}
         </nav>

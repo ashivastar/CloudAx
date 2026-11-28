@@ -115,6 +115,10 @@ Guards on every request:
 | POST | `/api/v1/fs/delete` | files.delete | `{ folder, path }` → Recycle Bin |
 | GET | `/api/v1/peers` | ✓ | Devices seen by LAN discovery |
 | POST | `/api/v1/unpair` | ✓ | Client removes its own pairing |
+| PUT | `/api/v1/relay/shares` | ✓ | Browser shares: `{ folders: [{ id, name, readOnly }] }` (see 6.3) |
+| GET | `/api/v1/relay/next` | ✓ | Browser shares: next job, long-poll up to 25 s; `204` when none |
+| POST | `/api/v1/relay/done` | ✓ | Browser shares: `{ id, ok, status?, error?, result? }` |
+| PUT / GET | `/api/v1/relay/data?id` | ✓ | Browser shares: file bytes of a `read` (browser → PC) or `write` (PC → browser) job |
 
 Errors: `{ "error": "<human readable>" }` with 400/401/403/404/409/413/422/423/507.
 
@@ -130,6 +134,31 @@ Storage Access Framework and their `path` is a display label.
 The ChromeOS app (Python) serves the same routes on port 47102 while sharing is on, with a self-signed certificate
 over its EC P-256 identity key. `fs/delete` moves to the freedesktop Trash; `fs/move` is supported. Inside ChromeOS
 the port must be forwarded (Settings → Linux → Port forwarding) for other devices to reach it.
+
+### 6.3 The PC as hub (all devices see each other's folders)
+
+A Windows PC also lists folders it can reach on other devices, so a phone, the PC and a browser
+(e.g. Chrome on a Chromebox) all see each other's shares through the PC. These folders have virtual ids and
+work with every `fs/*` route; the PC forwards each call.
+
+| Folder id | What it is | How the PC reaches it |
+|---|---|---|
+| `via~<deviceId>~<folderId>` | A folder shared by a device the PC paired with (a phone) | The PC's own pinned HTTPS link to that device. The phone's permissions for the PC apply. |
+| `web~<clientId>~<shareId>` | A folder shared by a paired browser | Relay below. The browser's read-only switch applies. |
+
+They carry `"via": "<device name>"` and are listed only while the owner is online. A device is never shown its
+own folders (matched by key fingerprint / client id). Uploads are staged on the PC and SHA-256 checked before they
+are passed on; downloads are staged in `%LOCALAPPDATA%\CloudAx\relay` and deleted after sending.
+
+**Relay for browser shares.** A browser cannot accept connections, so the sharing tab keeps asking the PC for work:
+1. `PUT /relay/shares` with the folders it shares (folder handles from the File System Access API, kept in IndexedDB).
+2. `GET /relay/next` (long-poll). A job is `{ id, op, folder, path, name?, target?, size? }` with `op` one of
+   `list`, `read`, `write`, `mkdir`, `rename`, `move`, `delete`.
+3. For `read` the browser uploads the file with `PUT /relay/data?id`; for `write` it downloads it with
+   `GET /relay/data?id`. Then `POST /relay/done`; `list` returns `result: [{ name, kind, size, modified }]`.
+
+The PC waits 30 s for a job to be picked up (then `504`) and gives up on file jobs after 30 min. A browser that
+hasn't polled for 40 s is offline and its folders disappear. Sharing stops when the tab closes.
 
 ## 7. LAN discovery (implemented in the Windows, Android and ChromeOS apps)
 

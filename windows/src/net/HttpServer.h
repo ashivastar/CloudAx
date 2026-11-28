@@ -43,6 +43,7 @@ struct HttpResponse {
   bool isFile = false;
   std::wstring filePath;
   uint64_t fileOffset = 0, fileLength = 0;
+  bool deleteAfter = false;  // staged relay file: remove once sent
 
   void SetJson(int st, const Json& j) {
     status = st;

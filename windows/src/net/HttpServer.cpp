@@ -245,6 +245,7 @@ void HttpServer::Serve(SOCKET s, std::string peer) {
       }
       --App::I().activeTransfers;
       CloseHandle(f);
+      if (res.deleteAfter) DeleteFileW(res.filePath.c_str());
     }
   } else {
     out += "Content-Length: " + std::to_string(res.body.size()) + "\r\n\r\n";

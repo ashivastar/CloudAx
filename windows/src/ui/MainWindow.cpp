@@ -8,6 +8,7 @@
 
 #include "../core/App.h"
 #include "../core/Remotes.h"
+#include "../net/Relay.h"
 #include "InputBox.h"
 #include "../core/Util.h"
 #include "../../res/resource.h"
@@ -1031,6 +1032,32 @@ void MainWindow::PageRemotes(float x, float& y, float w) {
     y += h + 10;
   }
 
+  // browsers sharing folders through this PC (relay; only while their CloudAx tab is open)
+  auto browsers = relay::Online();
+  if (!browsers.empty()) {
+    y += 8;
+    Text(L"Browsers sharing with this PC", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
+    y += 30;
+    for (auto& b : browsers) {
+      float h = 70 + b.shares.size() * 48.f;
+      Card({x, y, x + w, y + h});
+      Text(G_GLOBE, {x + 18, y + 14, x + 58, y + 54}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover, Align::Center);
+      Text(Widen(b.clientName), {x + 72, y + 14, x + w - 20, y + 36}, fBold_.Get(), p_.text);
+      Text(L"Online · shares while its CloudAx tab is open", {x + 72, y + 36, x + w - 20, y + 56}, fSmall_.Get(), p_.text3);
+      float fy = y + 66;
+      for (auto& s : b.shares) {
+        Fill({x + 72, fy, x + w - 18, fy + 1}, p_.line);
+        Text(G_FOLDER, {x + 72, fy + 4, x + 96, fy + 44}, fIcon_.Get(), light_ ? p_.accent : p_.accentHover);
+        Text(Widen(s.name) + (s.readOnly ? L"  · read-only" : L""), {x + 102, fy + 4, x + w - 140, fy + 44}, fBody_.Get(), p_.text);
+        float ob = ButtonWidth(L"Open");
+        Button({x + w - 18 - ob, fy + 8, x + w - 18, fy + 40}, L"Open", Btn::Primary,
+               [id = "web~" + b.clientId, sid = s.id, sn = s.name] { Remotes::I().Open(id, sid, sn, "/"); });
+        fy += 48;
+      }
+      y += h + 10;
+    }
+  }
+
   // phones announcing themselves on this network
   std::vector<Peer> unpaired;
   for (auto& p : peers)
@@ -1066,16 +1093,26 @@ void MainWindow::PageBrowse(float x, float& y, float w) {
     s = R.status[b.deviceId];
   }
   std::wstring device;
-  {
+  bool readOnly = false, canWrite, canDelete;
+  if (b.deviceId.rfind("web~", 0) == 0) {  // a browser's share: its own read-only switch decides
+    relay::Share sh;
+    std::string cname;
+    if (relay::FindShare(b.deviceId.substr(4), b.folderId, sh, cname)) device = Widen(cname), readOnly = sh.readOnly;
+    else device = L"Browser (offline)";
+    canWrite = canDelete = !readOnly;
+    s.perms = {"files.read"};
+  } else {
     auto& app = App::I();
-    std::lock_guard lk(app.mu);
-    for (auto& l : app.cfg.remotes)
-      if (l.deviceId == b.deviceId) device = Widen(l.name);
+    {
+      std::lock_guard lk(app.mu);
+      for (auto& l : app.cfg.remotes)
+        if (l.deviceId == b.deviceId) device = Widen(l.name);
+    }
+    for (auto& f : s.folders)
+      if (f.id == b.folderId) readOnly = f.readOnly;
+    canWrite = s.can("files.write") && !readOnly;
+    canDelete = s.can("files.delete") && !readOnly;
   }
-  bool readOnly = false;
-  for (auto& f : s.folders)
-    if (f.id == b.folderId) readOnly = f.readOnly;
-  bool canWrite = s.can("files.write") && !readOnly, canDelete = s.can("files.delete") && !readOnly;
 
   Button({x, y, x + ButtonWidth(L"Phones & devices", G_OPEN) - 4, y + 32}, L"Phones & devices", Btn::Ghost, [] { Remotes::I().Close(); }, L"\uE72B");
   y += 44;
