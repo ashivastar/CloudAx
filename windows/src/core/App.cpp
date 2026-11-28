@@ -51,7 +51,8 @@ void App::CancelPairing() {
 }
 
 std::optional<std::pair<Client, std::string>> App::CompletePairing(const std::string& codeIn, const std::string& name,
-                                                                   const std::string& fingerprint, std::string& error) {
+                                                                   const std::string& fingerprint, const std::string& platform,
+                                                                   std::string& error) {
   std::string code;
   for (char c : codeIn)
     if (isalnum((unsigned char)c)) code += (char)toupper((unsigned char)c);
@@ -79,6 +80,7 @@ std::optional<std::pair<Client, std::string>> App::CompletePairing(const std::st
   c.id = "cli-" + HexEncode(RandomBytes(6));
   c.name = name.empty() ? "Web browser" : name.substr(0, 80);
   c.fingerprint = fingerprint.substr(0, 64);
+  c.platform = platform == "android" || platform == "windows" || platform == "chromeos" ? platform : "web";
   c.tokenHash = Sha256Hex(token);
   // Read-only by default. Write/delete are granted from this PC, never from the paired app itself.
   c.permissions = {"files.read", "diagnostics"};

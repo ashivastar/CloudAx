@@ -27,6 +27,9 @@ bool Config::Load() {
   port = (int)j["port"].asInt(47100);
   closeToTray = j["closeToTray"].asBool(true);
   startWithWindows = j["startWithWindows"].asBool(false);
+  lanEnabled = j["lanEnabled"].asBool(false);
+  lanPort = (int)j["lanPort"].asInt(47102);
+  if (j.has("lanBind")) lanBind = j.str("lanBind");
   if (j.has("webPanelUrl")) webPanelUrl = j.str("webPanelUrl");
 
   folders.clear();
@@ -45,6 +48,7 @@ bool Config::Load() {
     k.id = c.str("id");
     k.name = c.str("name");
     k.fingerprint = c.str("fingerprint");
+    k.platform = c.str("platform");
     k.tokenHash = c.str("tokenHash");
     k.pairedAt = c["pairedAt"].asInt();
     k.lastSeen = c["lastSeen"].asInt();
@@ -61,6 +65,9 @@ bool Config::Save() const {
       {"port", port},
       {"closeToTray", closeToTray},
       {"startWithWindows", startWithWindows},
+      {"lanEnabled", lanEnabled},
+      {"lanPort", lanPort},
+      {"lanBind", lanBind},
       {"webPanelUrl", webPanelUrl},
   });
   Json fs = Json::Array();
@@ -74,6 +81,7 @@ bool Config::Save() const {
     cs.push(Json::Object({{"id", c.id},
                           {"name", c.name},
                           {"fingerprint", c.fingerprint},
+                          {"platform", c.platform},
                           {"tokenHash", c.tokenHash},
                           {"permissions", perms},
                           {"pairedAt", c.pairedAt},

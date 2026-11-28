@@ -60,11 +60,12 @@ void Discovery::Run() {
     if (now - lastSend >= 5000) {
       lastSend = now;
       std::string name;
-      int port;
+      int port, tlsPort;
       {
         std::lock_guard lk(app.mu);
         name = app.cfg.deviceName;
         port = app.cfg.port;
+        tlsPort = app.cfg.lanEnabled && app.lanRunning ? app.cfg.lanPort : 0;
         // Forget devices not heard from for 20 s.
         size_t before = app.peers.size();
         std::erase_if(app.peers, [&](const Peer& p) { return now - p.lastSeen > 20000; });
@@ -76,7 +77,8 @@ void Discovery::Run() {
                                       {"platform", "windows"},
                                       {"appVersion", CLOUDAX_VERSION},
                                       {"fingerprint", app.identity.fingerprint()},
-                                      {"port", port}})
+                                      {"port", port},
+                                      {"tlsPort", tlsPort}})
                             .dump();
       sendto(s, msg.data(), (int)msg.size(), 0, (sockaddr*)&group, sizeof group);
     }
@@ -104,6 +106,7 @@ void Discovery::Run() {
     p->fingerprint = j.str("fingerprint").substr(0, 64);
     p->appVersion = j.str("appVersion").substr(0, 16);
     p->port = (int)j["port"].asInt();
+    p->tlsPort = (int)j["tlsPort"].asInt();
     p->ip = ip;
     p->lastSeen = NowMs();
     if (isNew) app.Log(0, L"Found " + Widen(p->name) + L" on the local network (" + Widen(ip) + L")");

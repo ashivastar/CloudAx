@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -25,6 +26,7 @@ constexpr UINT WM_APP_SHOW = WM_APP + 4;
 struct Peer {
   std::string id, name, platform, fingerprint, ip, appVersion;
   int port = 0;
+  int tlsPort = 0;  // >0 when the device accepts paired apps over the LAN
   int64_t lastSeen = 0;
 };
 
@@ -59,13 +61,19 @@ class App {
   bool agentRunning = false;
   std::string agentError;
 
+  // --- LAN (HTTPS) listener for phones and other devices
+  bool lanRunning = false;
+  std::string lanError;
+  std::function<bool(bool on)> setLan;  // installed by main(); starts/stops the listener
+
   // --- pairing (guarded by mu)
   PairingCode pairing;
   std::string NewPairingCode();
   void CancelPairing();
   /** Returns the new client + bearer token, or nullopt with an error message. */
   std::optional<std::pair<Client, std::string>> CompletePairing(const std::string& code, const std::string& name,
-                                                                const std::string& fingerprint, std::string& error);
+                                                                const std::string& fingerprint, const std::string& platform,
+                                                                std::string& error);
 
   // --- peers found on the LAN (guarded by mu)
   std::vector<Peer> peers;

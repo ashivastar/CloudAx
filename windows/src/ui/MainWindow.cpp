@@ -642,6 +642,17 @@ void MainWindow::PagePairing(float x, float& y, float w) {
   }
   y += h + 18;
 
+  if (!app.lanRunning) {
+    Callout(x, y, w - 210,
+            L"Pairing a phone? Phones reach this PC over Wi-Fi, which is off right now. Browsers on this PC work without it.",
+            p_.warn, G_PHONE);
+    float bw = ButtonWidth(L"Allow on this network", G_WIFI);
+    Button({x + w - bw, y - 16 - 46, x + w, y - 16 - 8}, L"Allow on this network", Btn::Primary, [this] { ToggleLan(); }, G_WIFI);
+  } else {
+    Callout(x, y, w, L"Phones on this Wi-Fi find this PC automatically in the CloudAx Android app. Check that the key it shows matches this PC's fingerprint.",
+            p_.ok, G_PHONE);
+  }
+
   Text(L"How it works", {x, y, x + w, y + 22}, fH2_.Get(), p_.text);
   y += 30;
   const wchar_t* steps[] = {
@@ -682,7 +693,7 @@ void MainWindow::PageApps(float x, float& y, float w) {
     float h = 132;
     Card({x, y, x + w, y + h});
     Fill({x + 18, y + 18, x + 58, y + 58}, p_.panel2, 10);
-    Text(G_GLOBE, {x + 18, y + 18, x + 58, y + 58}, fIcon_.Get(), p_.text2, Align::Center);
+    Text(c.platform == "android" ? G_PHONE : G_GLOBE, {x + 18, y + 18, x + 58, y + 58}, fIcon_.Get(), p_.text2, Align::Center);
     float rw = ButtonWidth(L"Revoke", G_DELETE);
     Button({x + w - 18 - rw, y + 20, x + w - 18, y + 54}, L"Revoke", Btn::Danger, [this, id = c.id, n = c.name] {
       std::wstring q = L"Revoke \"" + Widen(n) + L"\"?\n\nIt loses all access immediately and must be paired again.";
@@ -882,6 +893,33 @@ void MainWindow::PageSettings(float x, float& y, float w) {
   }, !packaged);
   y += h + 14;
 
+  // local network access
+  h = 112;
+  Card({x, y, x + w, y + h});
+  Text(L"Allow phones and devices on this network", {x + 20, y + 18, x + w - 80, y + 40}, fBold_.Get(), p_.text);
+  std::wstring lanSub;
+  D2D1_COLOR_F lanColor = p_.text3;
+  if (app.lanRunning) {
+    std::wstring ip;
+    for (auto& a : SysInfo::LocalIps())
+      if (a.find(':') == std::string::npos) {
+        ip = Widen(a);
+        break;
+      }
+    lanSub = L"On · https://" + (ip.empty() ? L"this-pc" : ip) + L":" + std::to_wstring(c.lanPort) + L" · TLS 1.2, pinned to this PC's key";
+    lanColor = p_.ok;
+  } else if (!app.lanError.empty() && c.lanEnabled) {
+    lanSub = L"Could not start: " + Widen(app.lanError);
+    lanColor = p_.bad;
+  } else {
+    lanSub = L"Off. Paired phones can only reach this PC when this is on.";
+  }
+  Text(lanSub, {x + 20, y + 40, x + w - 80, y + 60}, fSmall_.Get(), lanColor);
+  Text(L"Only apps you paired with a code can use it. Windows may ask to allow CloudAx through the firewall: choose Private networks.",
+       {x + 20, y + 64, x + w - 80, y + 100}, fSmall_.Get(), p_.text3, Align::Left, true);
+  Toggle(x + w - 60, y + 26, c.lanEnabled, [this] { ToggleLan(); });
+  y += h + 14;
+
   // about
   h = 194;
   Card({x, y, x + w, y + h});
@@ -953,6 +991,26 @@ void MainWindow::AddFolder() {
   app.cfg.folders.push_back(f);
   app.SaveLocked();
   app.Log(0, L"Shared folder " + path);
+}
+
+void MainWindow::ToggleLan() {
+  auto& app = App::I();
+  bool on;
+  {
+    std::lock_guard lk(app.mu);
+    on = !app.cfg.lanEnabled;
+  }
+  bool ok = app.setLan && app.setLan(on);
+  {
+    std::lock_guard lk(app.mu);
+    app.cfg.lanEnabled = on && ok;
+    app.SaveLocked();
+  }
+  if (on && !ok) {
+    std::wstring m = L"CloudAx could not start local network access:\n\n" + Widen(app.lanError);
+    MessageBoxW(hwnd_, m.c_str(), L"CloudAx", MB_ICONWARNING);
+  }
+  InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::CopyText(const std::wstring& s) {

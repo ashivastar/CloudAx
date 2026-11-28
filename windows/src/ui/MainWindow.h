@@ -76,6 +76,7 @@ class MainWindow {
   // actions
   void Navigate(int page);
   void AddFolder();
+  void ToggleLan();
   void CopyText(const std::wstring& s);
   void OpenUrl(const std::wstring& url);
   void SaveDeviceName();

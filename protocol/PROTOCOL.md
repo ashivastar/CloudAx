@@ -79,8 +79,16 @@ Rules enforced **on the device**, not just in the UI:
 
 ## 6. Local agent API (implemented in the Windows app)
 
-Served by each native app on **`http://127.0.0.1:47100`** (loopback only). This is how the web panel
-reaches a device on the same machine today. All bodies are JSON unless noted.
+Served by each native app on two listeners with the same routes:
+
+| Listener | Address | Used by |
+|---|---|---|
+| Loopback | `http://127.0.0.1:47100` | The web panel in a browser on the same PC |
+| LAN | `https://<pc-ip>:47102`, TLS 1.2 | Paired phones and devices on the same network. **Off until the user turns it on.** |
+
+The LAN certificate is self-signed **with the device identity key**, so SHA-256 of the certificate's
+SubjectPublicKeyInfo equals the device fingerprint. Clients pin that fingerprint (no CA, host name not checked).
+Browser requests (with an `Origin` header) are refused on the LAN listener. All bodies are JSON unless noted.
 
 Guards on every request:
 - `Host` must be `127.0.0.1:47100`, `localhost:47100` or `[::1]:47100` (blocks DNS-rebinding).
@@ -91,11 +99,11 @@ Guards on every request:
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/v1/info` | — | `{ service, protocol, id, name, platform, appVersion, fingerprint }` |
-| POST | `/api/v1/pair` | — | `{ code, name, fingerprint }` → `201 { token, clientId, device }`. Code: 8 chars, 5 min, single use, 5 tries. |
+| POST | `/api/v1/pair` | — | `{ code, name, fingerprint, platform? }` → `201 { token, clientId, device }`. Code: 8 chars, 5 min, single use, 5 tries. `platform`: `web` (default) or `android`, `windows`, `chromeos`. |
 | GET | `/api/v1/device` | ✓ | `Device` record (+ `uptimeMs`) with this client's `permissions` |
 | GET | `/api/v1/folders` | ✓ | `SharedFolder[]` with web access on |
 | GET | `/api/v1/fs/list?folder&path` | files.read | `FileEntry[]`; `id` = `folderId:/path` |
-| POST | `/api/v1/fs/ticket` | files.read | `{ folder, path }` → `{ url }`: download link valid 60 s |
+| POST | `/api/v1/fs/ticket` | files.read | `{ folder, path }` → `{ url }`: download link valid 60 s, on the same listener (http loopback or https LAN) |
 | GET | `/api/v1/fs/download?ticket` | ticket | File bytes; supports `Range` (206) for resume |
 | PUT | `/api/v1/fs/upload?folder&path&name&sha256[&overwrite=1]` | files.write | Raw body streamed to `<name>.cloudax-part`, SHA-256 checked (422 on mismatch), then renamed. 409 if it exists. |
 | POST | `/api/v1/fs/mkdir` | files.write | `{ folder, path, name }` |
@@ -112,7 +120,10 @@ Errors: `{ "error": "<human readable>" }` with 400/401/403/404/409/413/422/423/5
 UDP multicast group `239.255.67.88`, port `47101`, TTL 1. Every 5 s each device sends:
 
 ```json
-{ "cloudax": 1, "id": "dev-…", "name": "…", "platform": "windows", "appVersion": "0.1.0", "fingerprint": "…", "port": 47100 }
+{ "cloudax": 1, "id": "dev-…", "name": "…", "platform": "windows", "appVersion": "0.1.0", "fingerprint": "…", "port": 47100, "tlsPort": 47102 }
 ```
+
+`tlsPort` is `0` when the device does not accept LAN connections. The Android app announces itself the same way
+(`platform: "android"`, ports 0) so PCs list it under Nearby devices.
 
 Peers not heard from for 20 s are dropped. An announcement is information only; it never grants access.

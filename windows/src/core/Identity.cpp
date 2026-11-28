@@ -8,6 +8,8 @@ namespace cx {
 
 static const wchar_t* kKeyName = L"CloudAx-Device-Identity-v1";
 
+const wchar_t* Identity::KeyName() { return kKeyName; }
+
 bool Identity::Load(std::string& error) {
   NCRYPT_PROV_HANDLE prov = 0;
   NCRYPT_KEY_HANDLE key = 0;

@@ -12,6 +12,8 @@ namespace cx {
 class Identity {
  public:
   bool Load(std::string& error);
+  /** Name of the persisted CNG key (also used for the TLS certificate). */
+  static const wchar_t* KeyName();
   const std::string& fingerprint() const { return fingerprint_; }
   const std::string& deviceId() const { return deviceId_; }
   const std::string& publicKeySpkiB64() const { return spkiB64_; }

@@ -122,7 +122,7 @@ void Pair(HttpRequest& req, HttpResponse& res) {
   Json b;
   if (!ParseBody(req, res, b)) return;
   std::string err;
-  auto r = App::I().CompletePairing(b.str("code"), b.str("name"), b.str("fingerprint"), err);
+  auto r = App::I().CompletePairing(b.str("code"), b.str("name"), b.str("fingerprint"), b.str("platform"), err);
   if (!r) return res.SetError(403, err);
   auto& [client, token] = *r;
   res.SetJson(201, Json::Object({{"token", token}, {"clientId", client.id}, {"device", DeviceJson(client)}}));
@@ -170,12 +170,14 @@ void MakeTicket(const Client& c, HttpRequest& req, HttpResponse& res) {
     for (auto it = tickets.begin(); it != tickets.end();) it = it->second.expiresAt < now ? tickets.erase(it) : std::next(it);
     tickets[t] = {c.id, f->id, b.str("path"), now + 60 * 1000};
   }
-  int port;
-  {
+  std::string base;
+  if (req.secure) {
+    base = "https://" + req.header("host");  // validated in HandleApi
+  } else {
     std::lock_guard lk(App::I().mu);
-    port = App::I().cfg.port;
+    base = "http://127.0.0.1:" + std::to_string(App::I().cfg.port);
   }
-  res.SetJson(200, Json::Object({{"url", "http://127.0.0.1:" + std::to_string(port) + "/api/v1/fs/download?ticket=" + t}}));
+  res.SetJson(200, Json::Object({{"url", base + "/api/v1/fs/download?ticket=" + t}}));
 }
 
 void Download(HttpRequest& req, HttpResponse& res) {
@@ -341,10 +343,18 @@ void HandleApi(HttpRequest& req, HttpResponse& res) {
     std::lock_guard lk(App::I().mu);
     port = App::I().cfg.port;
   }
-  if (!HostAllowed(req.header("host"), port)) return res.SetError(403, "Bad host");
-
   std::string origin = req.header("origin");
-  if (!origin.empty()) {
+  if (req.secure) {
+    // LAN listener: only native CloudAx apps, which pin this device's key. Browsers can't use it.
+    std::string host = req.header("host");
+    if (host.empty() || host.size() > 64 || host.find_first_not_of("0123456789abcdefABCDEF.:[]-") != std::string::npos)
+      return res.SetError(400, "Bad host");
+    if (!origin.empty()) return res.SetError(403, "Browsers must use the loopback agent");
+  } else if (!HostAllowed(req.header("host"), port)) {
+    return res.SetError(403, "Bad host");
+  }
+
+  if (!req.secure && !origin.empty()) {
     if (!OriginAllowed(origin)) return res.SetError(403, "Origin not allowed");
     res.headers.push_back({"Access-Control-Allow-Origin", origin});
     res.headers.push_back({"Vary", "Origin"});

@@ -11,7 +11,7 @@ plus a lightweight web control panel at `connect.axaption.com`.
 |---|---|---|
 | `web/` | Web control panel (Next.js + TypeScript) | Working — shows **live data** from paired devices |
 | `windows/` | Windows app (C++20, Win32 + Direct2D, MSIX) | Working — see `windows/README.md` |
-| `android/` | Android app (Kotlin) | Not started |
+| `android/` | Android app (Kotlin + Compose) | Working on the same Wi-Fi — see `android/README.md` |
 | `chromeos/` | ChromeOS / Linux app | Not started |
 | `protocol/` | Shared protocol spec | v1 draft |
 | `docs/` | Architecture notes | draft |
@@ -50,8 +50,11 @@ cd web; npm install; npm run dev
 - Real device status (OS, build, IP, response time), online/offline detection and automatic reconnect.
 - Real file listing, download (byte-exact, resumable), upload (SHA-256 verified by the device), new folder, rename, move, delete to Recycle Bin.
 - Security checks: bad Host / Origin rejected, unpaired requests rejected, permissions enforced on the device, path traversal and Windows reserved names refused.
+- Android phone ↔ Windows PC: pairing, browse, download, upload, new folder and delete over HTTPS pinned to the PC's key
+  (tested on the Android 17 emulator against this PC). Rename on the phone is built but not yet tested; Wi-Fi discovery
+  needs a real phone (the emulator can't receive LAN multicast).
 
 **Not yet**
-- Access from outside this PC (other devices / internet): needs the coordination server and TLS. The agent currently listens on 127.0.0.1 only.
-- Android and ChromeOS apps, folder sync, WireGuard networking.
+- Connections from outside the home network: needs the coordination server (connect.axaption.com) and NAT traversal.
+- ChromeOS app, folder sync, the phone sharing its own folders, WireGuard networking.
 - Accounts / sign-in on connect.axaption.com.

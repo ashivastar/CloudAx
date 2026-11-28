@@ -73,3 +73,11 @@ packaging/  MSIX manifest, Store assets, make-msix.ps1
 ```
 
 Data lives in `%LOCALAPPDATA%\CloudAx\` (`config.json`, `cloudax.log`). Tokens, keys and pairing codes are never logged.
+
+## Phones and other devices (LAN)
+
+Settings → **Allow phones and devices on this network** starts an HTTPS listener on port 47102 (all networks by default).
+Its TLS certificate is made with this PC's device key (CNG, non-exportable), so paired phones pin the same fingerprint
+shown on the Overview page. Only apps paired with a code can use it; browsers are refused there.
+Windows Firewall asks once: allow on **Private networks**. Developer option in `config.json`: `"lanBind": "127.0.0.1"` keeps
+the listener on loopback (useful with the Android emulator, which reaches the PC at `10.0.2.2`).

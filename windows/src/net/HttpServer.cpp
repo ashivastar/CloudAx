@@ -3,6 +3,8 @@
 #include "../core/App.h"
 #include "../core/Util.h"
 
+#include <memory>
+
 namespace cx {
 
 static const char* StatusText(int s) {
@@ -57,10 +59,9 @@ int HttpRequest::ReadSome(char* buf, int cap) {
     consumed += n;
     return n;
   }
-  int n = recv(sock, buf, (int)std::min<uint64_t>(cap, left), 0);
+  int n = conn->Recv(buf, (int)std::min<uint64_t>(cap, left));
   if (n <= 0) return -1;
   consumed += n;
-  App::I().bytesIn += n;
   return n;
 }
 
@@ -77,8 +78,9 @@ bool HttpRequest::ReadAll(std::string& out, size_t maxBytes) {
   }
 }
 
-bool HttpServer::Start(const char* bindIp, int port, Handler handler, std::string& error) {
+bool HttpServer::Start(const char* bindIp, int port, Handler handler, std::string& error, TlsCredentials* tls) {
   handler_ = std::move(handler);
+  tls_ = tls;
   listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (listen_ == INVALID_SOCKET) {
     error = "socket() failed";
@@ -133,24 +135,26 @@ void HttpServer::AcceptLoop() {
   }
 }
 
-static bool SendAll(SOCKET s, const char* data, size_t len) {
-  while (len) {
-    int n = send(s, data, (int)std::min<size_t>(len, 1 << 20), 0);
-    if (n <= 0) return false;
-    App::I().bytesOut += n;
-    data += n;
-    len -= n;
-  }
-  return true;
-}
-
 void HttpServer::Serve(SOCKET s, std::string peer) {
   DWORD timeout = 30000;
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout);
   setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof timeout);
 
+  std::unique_ptr<Conn> conn;
+  if (tls_) {
+    auto t = std::make_unique<TlsConn>(s, tls_->handle());
+    if (!t->Handshake()) {  // not a CloudAx client, or wrong key pinned on its side
+      closesocket(s);
+      return;
+    }
+    conn = std::move(t);
+  } else {
+    conn = std::make_unique<Conn>(s);
+  }
+
   HttpRequest req;
-  req.sock = s;
+  req.conn = conn.get();
+  req.secure = conn->secure();
   req.peerIp = std::move(peer);
   HttpResponse res;
 
@@ -160,7 +164,7 @@ void HttpServer::Serve(SOCKET s, std::string peer) {
   size_t end = std::string::npos;
   while ((end = head.find("\r\n\r\n")) == std::string::npos) {
     if (head.size() > 32 * 1024) break;
-    int n = recv(s, buf, sizeof buf, 0);
+    int n = conn->Recv(buf, sizeof buf);
     if (n <= 0) {
       closesocket(s);
       return;
@@ -220,10 +224,10 @@ void HttpServer::Serve(SOCKET s, std::string peer) {
     HANDLE f = CreateFileW(res.filePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
       std::string err = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-      SendAll(s, err.data(), err.size());
+      conn->Send(err.data(), err.size());
     } else {
       out += "Content-Length: " + std::to_string(res.fileLength) + "\r\n\r\n";
-      bool sent = SendAll(s, out.data(), out.size());
+      bool sent = conn->Send(out.data(), out.size());
       LARGE_INTEGER li;
       li.QuadPart = (LONGLONG)res.fileOffset;
       SetFilePointerEx(f, li, nullptr, FILE_BEGIN);
@@ -233,7 +237,7 @@ void HttpServer::Serve(SOCKET s, std::string peer) {
       while (sent && left) {
         DWORD got = 0;
         if (!ReadFile(f, chunk.data(), (DWORD)std::min<uint64_t>(left, chunk.size()), &got, nullptr) || got == 0) break;
-        sent = SendAll(s, chunk.data(), got);
+        sent = conn->Send(chunk.data(), got);
         left -= got;
       }
       --App::I().activeTransfers;
@@ -242,7 +246,7 @@ void HttpServer::Serve(SOCKET s, std::string peer) {
   } else {
     out += "Content-Length: " + std::to_string(res.body.size()) + "\r\n\r\n";
     out += res.body;
-    SendAll(s, out.data(), out.size());
+    conn->Send(out.data(), out.size());
   }
   shutdown(s, SD_SEND);
   // Drain briefly so the client sees our response instead of a reset.

@@ -1,0 +1,310 @@
+package com.axaption.cloudax
+
+import android.app.Application
+import android.content.ContentValues
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.axaption.cloudax.core.Link
+import com.axaption.cloudax.core.SecureStore
+import com.axaption.cloudax.net.Agent
+import com.axaption.cloudax.net.AgentError
+import com.axaption.cloudax.net.Discovery
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class Folder(val id: String, val name: String, val path: String, val readOnly: Boolean)
+data class Entry(val name: String, val dir: Boolean, val size: Long, val modified: Long)
+
+data class DeviceStatus(
+    val checked: Boolean = false,
+    val online: Boolean = false,
+    val latencyMs: Long? = null,
+    val os: String = "",
+    val appVersion: String = "",
+    val localIp: String? = null,
+    val permissions: Set<String> = emptySet(),
+    val folders: List<Folder> = emptyList(),
+    val error: String? = null,
+    val revoked: Boolean = false,
+    val lastSeen: Long = 0,
+)
+
+enum class TState { Hashing, Running, Done, Failed, Canceled }
+
+data class Transfer(
+    val id: Long,
+    val upload: Boolean,
+    val deviceName: String,
+    val fileName: String,
+    val size: Long,
+    val done: Long,
+    val state: TState,
+    val error: String? = null,
+    val note: String? = null,
+)
+
+fun joinPath(parent: String, name: String) = if (parent == "/") "/$name" else "$parent/$name"
+
+class AppModel(private val app: Application) : AndroidViewModel(app) {
+    private val store = SecureStore(app)
+
+    val phoneName: String =
+        Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+    var links by mutableStateOf(store.loadLinks())
+        private set
+    val status = mutableStateMapOf<String, DeviceStatus>()
+    val discovery = Discovery(app) { phoneName }
+
+    private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
+    val transfers: StateFlow<List<Transfer>> = _transfers
+    private val cancelFlags = HashMap<Long, AtomicBoolean>()
+    private var nextId = 1L
+    private var pollJob: Job? = null
+
+    // ------------------------------------------------------------ lifecycle
+
+    /** Network activity only while the app is visible (battery; Android background limits). */
+    fun onForeground(visible: Boolean) {
+        if (visible) {
+            discovery.start(viewModelScope)
+            if (pollJob?.isActive != true) {
+                pollJob = viewModelScope.launch {
+                    while (isActive) {
+                        refreshAll()
+                        delay(5000)
+                    }
+                }
+            }
+        } else {
+            discovery.stop()
+            pollJob?.cancel()
+        }
+    }
+
+    fun agent(l: Link) = Agent(l.host, l.port, l.fingerprint, l.token)
+
+    suspend fun refreshAll() = coroutineScope { links.forEach { launch { refresh(it) } } }
+
+    suspend fun refresh(link: Link) {
+        var l = link
+        // Follow the PC if its IP changed (DHCP): discovery shows the same key at a new address.
+        discovery.peers.value.find { it.id == l.deviceId && it.tlsPort > 0 && it.fingerprint == l.fingerprint }?.let { p ->
+            if (p.ip != l.host || p.tlsPort != l.port) {
+                l = l.copy(host = p.ip, port = p.tlsPort)
+                updateLink(l)
+            }
+        }
+        val t0 = SystemClock.elapsedRealtime()
+        val r = withContext(Dispatchers.IO) {
+            runCatching {
+                val a = agent(l)
+                a.device() to a.folders()
+            }
+        }
+        val prev = status[l.deviceId] ?: DeviceStatus()
+        r.onSuccess { (d, f) ->
+            status[l.deviceId] = DeviceStatus(
+                checked = true,
+                online = true,
+                latencyMs = (SystemClock.elapsedRealtime() - t0) / 2,
+                os = d.optString("os"),
+                appVersion = d.optString("appVersion"),
+                localIp = d.optString("localIp").takeIf { it.isNotBlank() && it != "null" },
+                permissions = d.optJSONArray("permissions").strings().toSet(),
+                folders = (0 until f.length()).map { i ->
+                    val o = f.getJSONObject(i)
+                    Folder(o.getString("id"), o.optString("name"), o.optString("path"), o.optBoolean("readOnly"))
+                },
+                lastSeen = System.currentTimeMillis(),
+            )
+            val name = d.optString("name")
+            if (name.isNotBlank() && name != l.name) updateLink(l.copy(name = name))
+        }.onFailure { e ->
+            val revoked = (e as? AgentError)?.status == 401
+            status[l.deviceId] = prev.copy(
+                checked = true,
+                online = revoked,
+                latencyMs = null,
+                revoked = revoked,
+                permissions = if (revoked) emptySet() else prev.permissions,
+                error = if (revoked) "This PC removed this phone's access. Remove it here and pair again." else e.message,
+            )
+        }
+    }
+
+    private fun updateLink(l: Link) {
+        links = links.map { if (it.deviceId == l.deviceId) l else it }
+        store.saveLinks(links)
+    }
+
+    // ------------------------------------------------------------ pairing
+
+    /** First contact: returns the device info and the key it presented. */
+    suspend fun probe(host: String, port: Int, expected: String?): Pair<JSONObject, String> = withContext(Dispatchers.IO) {
+        val a = Agent(host, port, expected, null)
+        val info = a.info()
+        info to (a.trust.seen ?: "")
+    }
+
+    suspend fun pair(host: String, port: Int, fingerprint: String, code: String): Link {
+        val link = withContext(Dispatchers.IO) {
+            val r = Agent(host, port, fingerprint, null).pair(code.filter { it.isLetterOrDigit() }.uppercase(), "$phoneName (Android)")
+            val dev = r.getJSONObject("device")
+            Link(
+                deviceId = dev.getString("id"),
+                name = dev.optString("name", "PC"),
+                platform = dev.optString("platform", "windows"),
+                host = host,
+                port = port,
+                fingerprint = fingerprint,
+                token = r.getString("token"),
+                pairedAt = System.currentTimeMillis(),
+            )
+        }
+        links = links.filter { it.deviceId != link.deviceId } + link
+        store.saveLinks(links)
+        refresh(link)
+        return link
+    }
+
+    fun forget(link: Link) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { agent(link).unpair() } }
+            links = links.filter { it.deviceId != link.deviceId }
+            status.remove(link.deviceId)
+            store.saveLinks(links)
+        }
+    }
+
+    // ------------------------------------------------------------ files
+
+    suspend fun list(link: Link, folder: String, path: String): List<Entry> = withContext(Dispatchers.IO) {
+        val arr = agent(link).list(folder, path)
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Entry(o.getString("name"), o.optString("kind") == "dir", o.optLong("size"), o.optLong("modified"))
+        }.sortedWith(compareBy<Entry>({ !it.dir }, { it.name.lowercase() }))
+    }
+
+    suspend fun run(link: Link, block: Agent.() -> Unit) = withContext(Dispatchers.IO) { agent(link).block() }
+
+    private fun addTransfer(t: Transfer): AtomicBoolean {
+        val flag = AtomicBoolean(false)
+        cancelFlags[t.id] = flag
+        _transfers.update { listOf(t) + it }
+        return flag
+    }
+
+    private fun updateTransfer(id: Long, fn: (Transfer) -> Transfer) =
+        _transfers.update { list -> list.map { if (it.id == id) fn(it) else it } }
+
+    fun cancel(id: Long) {
+        cancelFlags[id]?.set(true)
+    }
+
+    fun clearFinished() = _transfers.update { l -> l.filter { it.state == TState.Running || it.state == TState.Hashing } }
+
+    /** Saves the file to Downloads/CloudAx via MediaStore (no storage permission needed). */
+    fun download(link: Link, folder: Folder, parent: String, entry: Entry) {
+        val id = nextId++
+        val flag = addTransfer(Transfer(id, false, link.name, entry.name, entry.size, 0, TState.Running))
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolver = app.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, entry.name)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CloudAx")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (uri == null) {
+                updateTransfer(id) { it.copy(state = TState.Failed, error = "Can't create the file in Downloads") }
+                return@launch
+            }
+            try {
+                resolver.openOutputStream(uri)!!.use { out ->
+                    agent(link).download(folder.id, joinPath(parent, entry.name), out,
+                        { done, total -> updateTransfer(id) { it.copy(done = done, size = if (total > 0) total else it.size) } },
+                        { flag.get() })
+                }
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                updateTransfer(id) { it.copy(state = TState.Done, done = it.size, note = "Saved to Downloads/CloudAx") }
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                updateTransfer(id) { it.copy(state = if (flag.get()) TState.Canceled else TState.Failed, error = e.message) }
+            }
+        }
+    }
+
+    /** Hashes each file first, then streams it; the PC rejects it if the SHA-256 doesn't match. */
+    fun upload(link: Link, folder: Folder, parent: String, uris: List<Uri>) {
+        val resolver = app.contentResolver
+        for (uri in uris) {
+            var name = "file"
+            var size = -1L
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    name = c.getString(0) ?: name
+                    if (!c.isNull(1)) size = c.getLong(1)
+                }
+            }
+            val id = nextId++
+            val flag = addTransfer(Transfer(id, true, link.name, name, maxOf(size, 0), 0, TState.Hashing))
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val (sha, counted) = resolver.openInputStream(uri)!!.use { sha256(it, flag) }
+                    updateTransfer(id) { it.copy(state = TState.Running, size = counted) }
+                    resolver.openInputStream(uri)!!.use { input ->
+                        agent(link).upload(folder.id, parent, name, counted, sha, input,
+                            { done, _ -> updateTransfer(id) { it.copy(done = done) } },
+                            { flag.get() })
+                    }
+                    updateTransfer(id) { it.copy(state = TState.Done, done = it.size, note = "Verified by ${link.name} (SHA-256)") }
+                } catch (e: Exception) {
+                    updateTransfer(id) { it.copy(state = if (flag.get()) TState.Canceled else TState.Failed, error = e.message) }
+                }
+            }
+        }
+    }
+
+    private fun sha256(input: InputStream, cancelled: AtomicBoolean): Pair<String, Long> {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(256 * 1024)
+        var total = 0L
+        while (true) {
+            if (cancelled.get()) throw IOException("Canceled")
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+            total += n
+        }
+        return md.digest().joinToString("") { "%02x".format(it) } to total
+    }
+}
+
+private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }

@@ -59,6 +59,48 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     app.Log(2, L"Agent could not start: " + Widen(err));
   }
 
+  // LAN listener (HTTPS, pinned to this device's key) for paired phones and devices. Off by default.
+  static TlsCredentials tls;
+  static bool tlsReady = false;
+  static HttpServer lan;
+  app.setLan = [&app](bool on) -> bool {
+    if (!on) {
+      lan.Stop();
+      app.lanRunning = false;
+      app.Log(0, L"Local network access turned off");
+      return true;
+    }
+    if (app.lanRunning) return true;
+    std::string e;
+    if (!tlsReady && !(tlsReady = tls.Init(Identity::KeyName(), e))) {
+      app.lanError = e;
+      app.Log(2, L"Local network access failed: " + Widen(e));
+      return false;
+    }
+    int lanPort;
+    std::string bindIp;
+    {
+      std::lock_guard lk(app.mu);
+      lanPort = app.cfg.lanPort;
+      bindIp = app.cfg.lanBind.empty() ? "0.0.0.0" : app.cfg.lanBind;
+    }
+    if (!lan.Start(bindIp.c_str(), lanPort, HandleApi, e, &tls)) {
+      app.lanError = e;
+      app.Log(2, L"Local network access failed: " + Widen(e));
+      return false;
+    }
+    app.lanRunning = true;
+    app.lanError.clear();
+    app.Log(0, L"Paired devices on this network can connect (HTTPS port " + std::to_wstring(lanPort) + L")");
+    return true;
+  };
+  bool lanWanted;
+  {
+    std::lock_guard lk(app.mu);
+    lanWanted = app.cfg.lanEnabled;
+  }
+  if (lanWanted) app.setLan(true);
+
   Discovery discovery;
   discovery.Start();
 
@@ -77,6 +119,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
 
   app.Log(0, L"CloudAx stopped");
   discovery.Stop();
+  lan.Stop();
   server.Stop();
   app.Shutdown();
   WSACleanup();

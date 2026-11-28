@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../core/Json.h"
+#include "Tls.h"
 
 namespace cx {
 
@@ -27,7 +28,8 @@ struct HttpRequest {
   bool ReadAll(std::string& out, size_t maxBytes);
 
   // internal
-  SOCKET sock = INVALID_SOCKET;
+  Conn* conn = nullptr;
+  bool secure = false;  // arrived over the TLS (LAN) listener
   std::string pending;
   uint64_t consumed = 0;
 };
@@ -53,7 +55,8 @@ struct HttpResponse {
 class HttpServer {
  public:
   using Handler = std::function<void(HttpRequest&, HttpResponse&)>;
-  bool Start(const char* bindIp, int port, Handler handler, std::string& error);
+  /** tls == nullptr: plain HTTP (use only on loopback). Otherwise HTTPS with those credentials. */
+  bool Start(const char* bindIp, int port, Handler handler, std::string& error, TlsCredentials* tls = nullptr);
   void Stop();
   ~HttpServer() { Stop(); }
 
@@ -65,6 +68,7 @@ class HttpServer {
   std::atomic<bool> running_{false};
   std::atomic<int> connections_{0};
   Handler handler_;
+  TlsCredentials* tls_ = nullptr;
 };
 
 }  // namespace cx
