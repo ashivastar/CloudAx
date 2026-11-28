@@ -157,12 +157,54 @@ bool IsInstalled() {
   return true;
 }
 
+std::wstring InstalledVersion() {
+  wchar_t buf[64];
+  DWORD sz = sizeof buf;
+  if (RegGetValueW(HKEY_CURRENT_USER, kUninstKey, L"DisplayVersion", RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return {};
+  return buf;
+}
+
+/** Starts the installed app in front. We are the foreground process, so we can let it take focus. */
+void LaunchApp(const std::wstring& exe, const std::wstring& dir) {
+  AllowSetForegroundWindow(ASFW_ANY);
+  ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+}
+
+/** Same version already installed: offer to just open it instead of closing and replacing it. */
+enum class SameVersion { Open, Reinstall, Cancel };
+SameVersion AskSameVersion() {
+  TASKDIALOG_BUTTON buttons[] = {{100, L"Open CloudAx"}, {101, L"Reinstall"}};
+  TASKDIALOGCONFIG c{sizeof c};
+  c.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+  c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+  c.pszWindowTitle = kTitle;
+  c.hInstance = GetModuleHandleW(nullptr);
+  c.pszMainIcon = MAKEINTRESOURCEW(IDI_SETUP);
+  c.pszMainInstruction = L"CloudAx " CLOUDAX_VERSION_W L" is already installed";
+  c.pszContent = L"This is the CloudAx installer. To use CloudAx, open it from the Start menu or the desktop shortcut.\n\n"
+                 L"Reinstall closes CloudAx and installs it again; your settings and pairings are kept.";
+  c.pButtons = buttons;
+  c.cButtons = 2;
+  c.nDefaultButton = 100;
+  int button = 0;
+  if (FAILED(TaskDialogIndirect(&c, &button, nullptr, nullptr))) return SameVersion::Cancel;
+  return button == 100 ? SameVersion::Open : button == 101 ? SameVersion::Reinstall : SameVersion::Cancel;
+}
+
 // ------------------------------------------------------------------ install
 
 int Install() {
   bool update = IsInstalled();
   BOOL desktop = !update || Exists(DesktopLink());
-  if (!g_quiet) {
+  bool confirmed = false;
+  if (!g_quiet && update && InstalledVersion() == CLOUDAX_VERSION_W && Exists(InstallDir() + L"\\" + kAppExe)) {
+    switch (AskSameVersion()) {
+      case SameVersion::Open: LaunchApp(InstallDir() + L"\\" + kAppExe, InstallDir()); return 0;
+      case SameVersion::Cancel: return 1;
+      case SameVersion::Reinstall: confirmed = true; break;
+    }
+  }
+  if (!g_quiet && !confirmed) {
     std::wstring content = std::wstring(update ? L"CloudAx is already installed. Setup will replace it with version " CLOUDAX_VERSION_W
                                                 L". Your shared folders, pairings and settings are kept."
                                               : L"CloudAx will be installed for your Windows account. No administrator rights are needed.") +
@@ -216,7 +258,7 @@ int Install() {
     RegCloseKey(run);
   }
 
-  ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+  LaunchApp(exe, dir);
   return 0;
 }
 

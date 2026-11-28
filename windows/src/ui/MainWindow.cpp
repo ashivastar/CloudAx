@@ -133,6 +133,7 @@ bool MainWindow::Create(HINSTANCE inst, bool startHidden) {
   if (!startHidden) {
     ShowWindow(hwnd_, SW_SHOWNORMAL);
     UpdateWindow(hwnd_);
+    ShowFromTray();  // make sure it ends up in front, not behind the window that launched it
   }
   return true;
 }
@@ -187,7 +188,11 @@ void MainWindow::DiscardResources() {
 
 void MainWindow::ShowFromTray() {
   ShowWindow(hwnd_, IsIconic(hwnd_) ? SW_RESTORE : SW_SHOW);
-  SetForegroundWindow(hwnd_);
+  if (!SetForegroundWindow(hwnd_)) {
+    // Windows refused to change focus: at least flash the taskbar button.
+    FLASHWINFO fi{sizeof fi, hwnd_, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+    FlashWindowEx(&fi);
+  }
 }
 
 // ====================================================================== primitives
@@ -1132,6 +1137,7 @@ LRESULT MainWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (page_ == 0 || page_ == 2 || page_ == 3 || page_ == 4) InvalidateRect(hwnd_, nullptr, FALSE);
       return 0;
     case WM_APP_QUIT: Quit(); return 0;
+    case WM_APP_SHOW: ShowFromTray(); return 0;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION:
       if (wp) {

@@ -19,6 +19,8 @@ constexpr UINT WM_APP_REFRESH = WM_APP + 1;
 constexpr UINT WM_APP_TRAY = WM_APP + 2;
 /** Sent by the installer/uninstaller: quit for real (not just hide to tray). */
 constexpr UINT WM_APP_QUIT = WM_APP + 3;
+/** Sent by a second launch: bring the existing window to the front. */
+constexpr UINT WM_APP_SHOW = WM_APP + 4;
 
 struct Peer {
   std::string id, name, platform, fingerprint, ip, appVersion;

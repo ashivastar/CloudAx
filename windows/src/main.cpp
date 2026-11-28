@@ -16,10 +16,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   // One CloudAx per user session: a second launch just brings the first window forward.
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\Axaption.CloudAx.Windows");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    if (HWND other = FindWindowW(L"CloudAxMainWindow", nullptr)) {
-      ShowWindow(other, SW_SHOW);
-      ShowWindow(other, SW_RESTORE);
-      SetForegroundWindow(other);
+    // We were started by the user, so we may hand our right to take the foreground to the
+    // running copy; it then shows and activates itself.
+    for (int i = 0; i < 20; ++i) {
+      if (HWND other = FindWindowW(L"CloudAxMainWindow", nullptr)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(other, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(other, WM_APP_SHOW, 0, 0);
+        break;
+      }
+      Sleep(100);  // the first copy may still be creating its window
     }
     return 0;
   }
