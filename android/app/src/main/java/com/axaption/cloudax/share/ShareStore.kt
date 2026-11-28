@@ -129,7 +129,7 @@ class ShareStore(context: Context) {
             return Result.failure(IllegalArgumentException(if (attempts >= 5) "Too many wrong attempts. Create a new code on the phone." else "Wrong pairing code."))
         }
         val (client, token) = newClient(name, fingerprint, platform)
-        update { it.copy(code = null, clients = it.clients + client) }
+        update { it.copy(code = null, clients = it.clients.filterNot { c -> c.fingerprint.isNotBlank() && c.fingerprint == client.fingerprint } + client) }
         return Result.success(client to token)
     }
 
@@ -191,7 +191,7 @@ class ShareStore(context: Context) {
         }
         val (client, token) = newClient(r.name, r.fingerprint, r.platform)
         val done = r.copy(state = 1, token = token, clientId = client.id, expiresAt = System.currentTimeMillis() + 120_000)
-        update { st -> st.copy(clients = st.clients + client, requests = st.requests.map { if (it.id == id) done else it }) }
+        update { st -> st.copy(clients = st.clients.filterNot { it.fingerprint == client.fingerprint } + client, requests = st.requests.map { if (it.id == id) done else it }) }
         return Result.success(done)
     }
 

@@ -20,6 +20,14 @@ import javax.net.ssl.X509TrustManager
 
 class AgentError(message: String, val status: Int) : Exception(message)
 
+/** File operations on one open folder: a paired device (HTTPS) or a browser sharing with this phone (relay). */
+interface FileOps {
+    fun mkdir(folder: String, path: String, name: String)
+    fun rename(folder: String, path: String, name: String)
+    fun move(folder: String, path: String, target: String)
+    fun delete(folder: String, path: String)
+}
+
 /**
  * Trusts exactly one server key: the device fingerprint we paired with (or the
  * one discovery announced). No certificate authorities are involved, so neither
@@ -45,7 +53,7 @@ class PinnedTrust(private val expected: String?) : X509TrustManager {
 }
 
 /** HTTPS client for the CloudAx agent API on one device (protocol v1, see protocol/PROTOCOL.md §6). */
-class Agent(val host: String, val port: Int, fingerprint: String?, private val token: String?) {
+class Agent(val host: String, val port: Int, fingerprint: String?, private val token: String?) : FileOps {
     val trust = PinnedTrust(fingerprint)
     private val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), SecureRandom()) }.socketFactory
     // Identity is proven by the pinned key, not by the host name (devices have no public certificates).
@@ -112,10 +120,10 @@ class Agent(val host: String, val port: Int, fingerprint: String?, private val t
     fun device(): JSONObject = call("/api/v1/device") { JSONObject(it) }
     fun folders(): JSONArray = call("/api/v1/folders") { JSONArray(it) }
     fun list(folder: String, path: String): JSONArray = call("/api/v1/fs/list?folder=${q(folder)}&path=${q(path)}") { JSONArray(it) }
-    fun mkdir(folder: String, path: String, name: String) = call("/api/v1/fs/mkdir", "POST", JSONObject().put("folder", folder).put("path", path).put("name", name)) { }
-    fun rename(folder: String, path: String, name: String) = call("/api/v1/fs/rename", "POST", JSONObject().put("folder", folder).put("path", path).put("name", name)) { }
-    fun move(folder: String, path: String, target: String) = call("/api/v1/fs/move", "POST", JSONObject().put("folder", folder).put("path", path).put("target", target)) { }
-    fun delete(folder: String, path: String) = call("/api/v1/fs/delete", "POST", JSONObject().put("folder", folder).put("path", path)) { }
+    override fun mkdir(folder: String, path: String, name: String) = call("/api/v1/fs/mkdir", "POST", JSONObject().put("folder", folder).put("path", path).put("name", name)) { }
+    override fun rename(folder: String, path: String, name: String) = call("/api/v1/fs/rename", "POST", JSONObject().put("folder", folder).put("path", path).put("name", name)) { }
+    override fun move(folder: String, path: String, target: String) = call("/api/v1/fs/move", "POST", JSONObject().put("folder", folder).put("path", path).put("target", target)) { }
+    override fun delete(folder: String, path: String) = call("/api/v1/fs/delete", "POST", JSONObject().put("folder", folder).put("path", path)) { }
     fun unpair() = call("/api/v1/unpair", "POST", JSONObject()) { }
 
     /** Streams a file from the device into [out]. */

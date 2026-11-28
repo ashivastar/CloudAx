@@ -36,6 +36,8 @@ class PhoneServer(
     private val store: ShareStore,
     private val fs: SafFs,
     private val phoneName: () -> String,
+    private val relay: BrowserRelay,
+    private val peers: () -> JSONArray,
     private val log: (String) -> Unit,
 ) {
     @Volatile private var server: SSLServerSocket? = null
@@ -107,7 +109,8 @@ class PhoneServer(
     private class Req(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>, val body: InputStream, val length: Long)
 
     private class Res(var status: Int = 200, var json: Any? = null, var headers: MutableMap<String, String> = mutableMapOf(),
-                      var stream: (OutputStream.() -> Unit)? = null, var streamLength: Long = 0)
+                      var stream: (OutputStream.() -> Unit)? = null, var streamLength: Long = 0,
+                      var contentType: String = "application/octet-stream")
 
     private fun serve(sock: Socket) {
         val input = BufferedInputStream(sock.getInputStream(), 64 * 1024)
@@ -157,14 +160,14 @@ class PhoneServer(
     }
 
     private fun write(out: OutputStream, res: Res) {
-        val reason = mapOf(200 to "OK", 201 to "Created", 202 to "Accepted", 429 to "Too Many Requests", 206 to "Partial Content", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
+        val reason = mapOf(200 to "OK", 201 to "Created", 202 to "Accepted", 204 to "No Content", 429 to "Too Many Requests", 206 to "Partial Content", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
             404 to "Not Found", 409 to "Conflict", 422 to "Unprocessable Entity", 501 to "Not Implemented", 507 to "Insufficient Storage")[res.status] ?: "Error"
         val body = res.json?.toString()?.toByteArray()
         val sb = StringBuilder("HTTP/1.1 ${res.status} $reason\r\n")
         res.headers.forEach { (k, v) -> sb.append("$k: $v\r\n") }
         sb.append("Cache-Control: no-store\r\nConnection: close\r\n")
         if (res.stream != null) {
-            sb.append("Content-Type: application/octet-stream\r\nContent-Length: ${res.streamLength}\r\n\r\n")
+            sb.append("Content-Type: ${res.contentType}\r\nContent-Length: ${res.streamLength}\r\n\r\n")
             out.write(sb.toString().toByteArray())
             res.stream!!.invoke(out)
         } else {
@@ -184,8 +187,27 @@ class PhoneServer(
         return runCatching { JSONObject(req.body.readBytes().decodeToString()) }.getOrElse { fail(400, "Invalid JSON body") }
     }
 
+    /** Web panels served by CloudAx devices on the LAN (https://<ip>:471xx), plus the development and hosted panels. */
+    private fun originAllowed(origin: String) =
+        origin in setOf("http://localhost:3000", "http://127.0.0.1:3000", "https://connect.axaption.com") ||
+            Regex("""^https://[0-9a-fA-F.:\[\]]+:471\d\d$""").matches(origin)
+
     private fun route(req: Req, res: Res, sock: Socket) {
-        if (req.headers.containsKey("origin")) fail(403, "Browsers can't connect to the phone directly")
+        // Browsers (e.g. Chrome on a Chromebox): the panel served by this phone, or one served by another CloudAx device.
+        req.headers["origin"]?.let { origin ->
+            if (origin != "https://${req.headers["host"]}" && !originAllowed(origin)) fail(403, "Origin not allowed")
+            res.headers["Access-Control-Allow-Origin"] = origin
+            res.headers["Vary"] = "Origin"
+        }
+        if (req.method == "OPTIONS") {
+            res.status = 204
+            res.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, OPTIONS"
+            res.headers["Access-Control-Allow-Headers"] = "authorization, content-type"
+            res.headers["Access-Control-Allow-Private-Network"] = "true"
+            res.headers["Access-Control-Max-Age"] = "600"
+            return
+        }
+        if (!req.path.startsWith("/api/") && (req.method == "GET" || req.method == "HEAD")) return panel(req, res)
         when {
             req.method == "GET" && req.path == "/api/v1/info" -> res.json = info()
             req.method == "POST" && req.path == "/api/v1/pair" -> pair(req, res)
@@ -204,7 +226,37 @@ class PhoneServer(
                     req.method == "PUT" && req.path == "/api/v1/fs/upload" -> upload(client, req, res)
                     req.method == "POST" && req.path in setOf("/api/v1/fs/mkdir", "/api/v1/fs/rename", "/api/v1/fs/delete") -> res.json = op(client, req)
                     req.method == "POST" && req.path == "/api/v1/fs/move" -> fail(501, "Moving isn't supported on Android yet")
-                    req.method == "GET" && req.path == "/api/v1/peers" -> res.json = JSONArray()
+                    req.method == "GET" && req.path == "/api/v1/peers" -> res.json = peers()
+                    req.method == "PUT" && req.path == "/api/v1/relay/shares" -> {
+                        val before = relay.online().any { it.clientId == client.id }
+                        relay.putShares(client.id, client.name, readJson(req))
+                        if (!before && relay.online().any { it.clientId == client.id }) log("${client.name} is sharing folders with this phone")
+                        res.json = JSONObject().put("ok", true)
+                    }
+                    req.method == "GET" && req.path == "/api/v1/relay/next" -> {
+                        val job = relay.next(client.id, client.name)
+                        if (job == null) res.status = 204 else res.json = job
+                    }
+                    req.method == "POST" && req.path == "/api/v1/relay/done" -> {
+                        if (req.length > 16L * 1024 * 1024) fail(413, "Body too large")
+                        val b = runCatching { JSONObject(req.body.readBytes().decodeToString()) }.getOrElse { fail(400, "Invalid JSON body") }
+                        if (!relay.done(client.id, b)) fail(404, "Unknown job")
+                        res.json = JSONObject().put("ok", true)
+                    }
+                    req.method == "PUT" && req.path == "/api/v1/relay/data" -> {
+                        val ok = try {
+                            relay.dataPut(client.id, req.query["id"] ?: "", req.body, req.length)
+                        } catch (e: BrowserRelay.RelayError) {
+                            fail(e.status, e.message ?: "Failed")
+                        }
+                        if (!ok) fail(404, "Unknown job")
+                        res.json = JSONObject().put("ok", true)
+                    }
+                    req.method == "GET" && req.path == "/api/v1/relay/data" -> {
+                        val (f, size) = relay.dataGet(client.id, req.query["id"] ?: "") ?: fail(404, "Unknown job")
+                        res.streamLength = size
+                        res.stream = { f.inputStream().use { BrowserRelay.copy(it, this) } }
+                    }
                     req.method == "POST" && req.path == "/api/v1/unpair" -> {
                         store.update { s -> s.copy(clients = s.clients.filter { it.id != client.id }) }
                         log("${client.name} unpaired itself")
@@ -214,6 +266,31 @@ class PhoneServer(
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------ web panel (the same static panel the PC serves)
+
+    private fun panel(req: Req, res: Res) {
+        val p = req.path
+        if (p.contains("..")) fail(404, "Not found")
+        val am = context.assets
+        fun exists(a: String) = runCatching { am.open(a).close(); true }.getOrDefault(false)
+        val candidates = if (p.endsWith("/")) listOf("web${p}index.html") else listOf("web$p", "web$p/index.html")
+        var asset = candidates.firstOrNull { exists(it) }
+        if (asset == null) {
+            res.status = 404
+            asset = "web/404.html".takeIf { exists(it) } ?: fail(404, "Not found")
+        }
+        val bytes = am.open(asset).use { it.readBytes() }
+        val ext = asset.substringAfterLast('.', "").lowercase()
+        res.contentType = mapOf("html" to "text/html; charset=utf-8", "js" to "text/javascript; charset=utf-8", "css" to "text/css; charset=utf-8",
+            "svg" to "image/svg+xml", "json" to "application/json", "txt" to "text/plain; charset=utf-8", "ico" to "image/x-icon",
+            "png" to "image/png", "woff2" to "font/woff2", "map" to "application/json")[ext] ?: "application/octet-stream"
+        res.headers["X-Frame-Options"] = "DENY"
+        res.headers["Referrer-Policy"] = "no-referrer"
+        res.headers["Cache-Control"] = if (p.startsWith("/_next/static/")) "public, max-age=31536000, immutable" else "no-cache"
+        res.streamLength = if (req.method == "HEAD") 0 else bytes.size.toLong()
+        res.stream = { if (req.method != "HEAD") write(bytes) }
     }
 
     private fun info() = JSONObject().put("service", "cloudax-agent").put("protocol", 1).put("id", Identity.deviceId)

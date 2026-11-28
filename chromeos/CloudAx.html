@@ -1,0 +1,111 @@
+<!doctype html>
+<!-- CloudAx launcher. Keep this file on the Chromebox (e.g. in My files) and open it: it opens CloudAx in Chrome. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudAx</title>
+<style>
+  :root { color-scheme: dark light; font-family: "Google Sans Text", "Google Sans", Roboto, "Segoe UI", system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0f17; color: #e6ebf3; }
+  @media (prefers-color-scheme: light) { body { background: #f5f7fb; color: #121826; } .card { background: #fff !important; border-color: #e2e7f0 !important; } .dev { background: #f3f5fa !important; } }
+  .card { width: min(520px, calc(100vw - 32px)); background: #131a27; border: 1px solid #222c3f; border-radius: 28px; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,.35); animation: up .4s cubic-bezier(.2,.8,.2,1); }
+  @keyframes up { from { opacity: 0; transform: translateY(14px); } }
+  .logo { width: 56px; height: 56px; border-radius: 18px; display: grid; place-items: center; background: linear-gradient(135deg,#3b82f6,#06b6d4); color: #fff; font-size: 28px; font-weight: 700; margin-bottom: 14px; }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  p { margin: 0 0 18px; opacity: .75; }
+  .dev { display: flex; align-items: center; gap: 14px; width: 100%; padding: 16px 18px; margin-top: 10px; border: 0; border-radius: 20px; background: #182133; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: transform .18s cubic-bezier(.34,1.56,.64,1); }
+  .dev:active { transform: scale(.97); }
+  .dev b { display: block; font-size: 17px; }
+  .dev span { opacity: .65; font-size: 14px; font-family: ui-monospace, Consolas, monospace; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #6f7b91; flex: none; }
+  .dot.ok { background: #22c55e; box-shadow: 0 0 0 4px rgba(34,197,94,.18); }
+  .go { margin-left: auto; font-weight: 600; color: #60a5fa; }
+  .note { margin-top: 18px; font-size: 13.5px; opacity: .7; line-height: 1.5; }
+  form { display: flex; gap: 8px; margin-top: 14px; }
+  input { flex: 1; min-width: 0; height: 48px; padding: 0 14px; border-radius: 14px; border: 1px solid #2d3a52; background: transparent; color: inherit; font: 16px ui-monospace, Consolas, monospace; }
+  .add { height: 48px; padding: 0 20px; border: 0; border-radius: 999px; background: #3b82f6; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .x { margin-left: 6px; border: 0; background: none; color: inherit; opacity: .5; font-size: 18px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo">☁</div>
+  <h1>CloudAx</h1>
+  <p id="status">Looking for your devices…</p>
+  <div id="list"></div>
+  <form id="addForm">
+    <input id="addr" placeholder="Add a device: 192.168.1.2:47102" autocomplete="off" spellcheck="false" aria-label="Device address">
+    <button class="add" type="submit">Add</button>
+  </form>
+  <div class="note">First time on a device? Chrome says <i>"Your connection is not private"</i> because CloudAx uses the device's own key,
+    not a public certificate. Choose <b>Advanced → Proceed</b> once. Phone: keep CloudAx open with Share on.
+    The address is shown in CloudAx under Pair a device → Receive pairing request.</div>
+</div>
+<script>
+(() => {
+// Devices written in by the app that saved this file, plus ones added here (remembered by Chrome).
+const BAKED = /*CLOUDAX_DEVICES*/[];
+const KEY = "cloudax.launcher.devices";
+const list = document.getElementById("list"), statusEl = document.getElementById("status");
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch (e) { return []; } };
+const save = (d) => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) {} };
+let last = null;
+try { last = localStorage.getItem("cloudax.launcher.last"); } catch (e) {}
+const open = (url) => { try { localStorage.setItem("cloudax.launcher.last", url); } catch (e) {} location.href = url + "/"; };
+
+function devices() {
+  const all = [...BAKED];
+  for (const d of load()) if (!all.some((x) => x.url === d.url)) all.push({ ...d, added: true });
+  return all.sort((a, b) => (b.url === last) - (a.url === last));
+}
+
+let opened = false;
+function render(autoOpen) {
+  list.textContent = "";
+  const all = devices();
+  const rows = all.map((d) => {
+    const b = document.createElement("button");
+    b.className = "dev";
+    b.innerHTML = '<i class="dot"></i><div><b></b><span></span></div><div class="go">Open</div>';
+    b.querySelector("b").textContent = d.name;
+    b.querySelector("span").textContent = d.url.replace("https://", "");
+    b.onclick = () => open(d.url);
+    if (d.added) {
+      const x = document.createElement("span");
+      x.className = "x"; x.textContent = "×"; x.title = "Remove";
+      x.onclick = (e) => { e.stopPropagation(); save(load().filter((y) => y.url !== d.url)); render(false); };
+      b.appendChild(x);
+    }
+    list.appendChild(b);
+    return { d, b };
+  });
+  if (!all.length) { statusEl.textContent = "Type the address of your phone or PC below."; return; }
+  statusEl.textContent = "Looking for your devices…";
+  // A device that answers is reachable (and Chrome already trusts its key): open the first one automatically.
+  Promise.all(rows.map(({ d, b }) =>
+    fetch(d.url + "/api/v1/info", { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(3000) })
+      .then(() => { b.querySelector(".dot").classList.add("ok"); return d; }, () => null)
+  )).then((found) => {
+    const first = found.find(Boolean);
+    if (first && autoOpen && !opened) { opened = true; statusEl.textContent = "Opening " + first.name + "…"; setTimeout(() => open(first.url), 500); }
+    else statusEl.textContent = "Pick a device to open. If it doesn't load, open CloudAx on it first.";
+  });
+}
+
+document.getElementById("addForm").onsubmit = (e) => {
+  e.preventDefault();
+  const input = document.getElementById("addr");
+  const m = input.value.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "").match(/^([0-9a-fA-F.:\[\]]+?)(?::(\d{2,5}))?$/);
+  if (!m) { statusEl.textContent = "That doesn't look like an address, e.g. 192.168.1.2:47102"; return; }
+  const url = "https://" + m[1] + ":" + (m[2] || "47102");
+  if (!devices().some((d) => d.url === url)) save([...load(), { url, name: m[1] }]);
+  input.value = "";
+  open(url);
+};
+
+render(true);
+})();
+</script>
+</body>
+</html>

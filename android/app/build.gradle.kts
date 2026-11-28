@@ -28,6 +28,15 @@ android {
 
     buildFeatures { compose = true }
 
+    // The panel's files live in "_next/": keep folders that start with "_" (aapt skips them by default).
+    androidResources {
+        ignoreAssetsPatterns.clear()
+        ignoreAssetsPatterns.addAll(listOf("!.svn", "!.git", "!.ds_store", "!*.scc", "!CVS", "!thumbs.db", "!picasa.ini", "!*~"))
+    }
+
+    // The web panel (web/out, built with `npm run build`) is served by the phone too, for Chrome on a Chromebox.
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/webpanel").get().asFile)
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -43,3 +52,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
 }
+
+val copyWebPanel by tasks.registering(Copy::class) {
+    from(rootProject.file("../web/out"))
+    into(layout.buildDirectory.dir("generated/webpanel/web"))
+}
+tasks.named("preBuild") { dependsOn(copyWebPanel) }

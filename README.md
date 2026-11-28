@@ -49,6 +49,21 @@ On the PC itself the same panel is at **http://127.0.0.1:47100** (no warning).
 and the phone (as "*browser* · *folder*" in the PC's folder list) can browse it, download, upload, create folders and delete.
 After Chrome restarts, click **Resume sharing** once.
 
+## Chromebox ↔ phone, without the PC
+
+The phone serves the panel too, so a Chromebox can pair straight with it:
+
+1. Phone: CloudAx → **+ → Receive pairing request** → turn on receiving → **Send launcher to Chromebox** (Quick Share, Drive…).
+2. Chromebox: open **CloudAx.html** from My files. Chrome opens CloudAx on the phone (first time: *Advanced → Proceed*).
+3. Chromebox: **+ → Send pairing request**, then **Accept** on the phone.
+4. Chromebox: **Share folders → Share a folder**. The phone shows it under Devices → *Browsers sharing with this phone*
+   and can browse, download, upload, rename, move and delete there. The phone's own shared folders appear in **Files** on the Chromebox.
+
+A panel that's already paired with the PC lists phones the PC sees under *Phones and PCs nearby* → **Pair this browser**,
+and **Save launcher** (Pair a device page) makes a CloudAx.html that opens whichever paired device answers.
+Limits: the phone needs CloudAx open with Share on, and the Chromebox's sharing stops when its CloudAx tab closes —
+a browser can't run in the background or accept connections.
+
 ## Pairing: Receive or Send
 
 Every app has **Pair a device** (the **+** button in the middle of the bottom bar on the phone and in the web panel):
@@ -113,6 +128,11 @@ For panel development: `npm run dev` (http://localhost:3000, talks to the CloudA
   the Fix button's UAC flow itself was exercised by hand earlier with the same rules, not through the button.
 - Rename from the phone and from the PC is built but not yet tested. Move was added to the PC's view of phone/browser
   folders and to the phone app; also not yet tested on real devices (Android-hosted folders can't be moved: 501).
+- Chromebox ↔ phone without the PC: phone serves the panel (all 88 files, correct types/caching), CORS allows panels on
+  CloudAx devices and refuses other origins (403), browser pairing request accepted on the phone, browser share shown on
+  the phone, list / download (file content matched) / rename / upload (200 KB received) through the phone's relay, launcher
+  file shared from the phone and opening the reachable device. Tested on the Android 17 emulator with a script playing the
+  browser (the in-app test browser can't click through the phone's certificate warning); not yet on a real Chromebox.
 - Pairing requests (no code): browser → PC (accepted on the PC), Android emulator → PC (found by Scan, accepted on the PC),
   PC → Android emulator (accepted on the phone, paired both ways), reject, self-pairing refused, code created from the
   browser with Manage pairing, network scan. Tested on this PC and the Android 17 emulator; not yet on a real phone or Chromebox.

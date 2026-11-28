@@ -91,6 +91,9 @@ std::pair<Client, std::string> App::AddClientLocked(const std::string& name, con
   // Read-only by default. Write/delete are granted from this PC, never from the paired app itself.
   c.permissions = {"files.read", "diagnostics"};
   c.pairedAt = c.lastSeen = NowMs();
+  // Pairing the same key again replaces the old entry (and its token) instead of adding a duplicate.
+  if (!c.fingerprint.empty())
+    std::erase_if(cfg.clients, [&](const Client& x) { return x.fingerprint == c.fingerprint && x.platform == c.platform; });
   cfg.clients.push_back(c);
   SaveLocked();
   return {c, token};

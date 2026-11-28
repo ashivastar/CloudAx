@@ -57,8 +57,8 @@ export default function SharePage() {
 
         {supported && pcs.length === 0 && (
           <Callout tone="warn">
-            Sharing goes through a CloudAx PC. <Link href="/pair/#send">Pair this browser with your Windows PC</Link> first; your phone then sees
-            these folders on that PC.
+            Sharing goes to the PCs and phones this browser is paired with. <Link href="/pair/#send">Pair this browser with your PC or phone</Link> first; they then see
+            these folders (a phone needs CloudAx open with Share on).
           </Callout>
         )}
 
@@ -132,7 +132,7 @@ export default function SharePage() {
               );
             })}
             <p className="small faint" style={{ marginBottom: 0 }}>
-              Phones paired with that PC see these folders as “{"<browser>"} · folder”. Folders shared by your phone and PC are in{" "}
+              A phone paired straight with this browser shows them under Devices → Browsers sharing with this phone; phones paired only with a PC see them there as “{"<browser>"} · folder”. Folders shared by your phone and PC are in{" "}
               <Link href="/files">Files</Link>.
             </p>
           </section>

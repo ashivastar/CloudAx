@@ -177,6 +177,7 @@ internal fun Confirm(title: String, text: String, confirm: String, onDismiss: ()
 @Composable
 fun HomeScreen(model: AppModel, nav: Nav, bottom: @Composable () -> Unit) {
     val peers by model.discovery.peers.collectAsState()
+    val browsers by model.browsers.collectAsState()
     val links = model.links
     val unpaired = peers.filter { p -> links.none { it.deviceId == p.id } }
 
@@ -205,6 +206,41 @@ fun HomeScreen(model: AppModel, nav: Nav, bottom: @Composable () -> Unit) {
             items(links, key = { it.deviceId }) { l ->
                 DeviceRow(l, model.status[l.deviceId]) { nav.push(Screen.Device(l.deviceId)) }
                 Spacer(Modifier.height(10.dp))
+            }
+
+            val shared = browsers.filter { it.shares.isNotEmpty() }
+            if (shared.isNotEmpty()) {
+                item { Section("Browsers sharing with this phone") }
+                items(shared, key = { "web-" + it.clientId }) { b ->
+                    Panel {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                                    Ic(R.drawable.ic_computer, MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(b.clientName.removeSuffix(" (web panel)"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Online · shares while its CloudAx tab is open", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Dot(Ok)
+                            }
+                            b.shares.forEach { f ->
+                                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { nav.push(Screen.Files("web~" + b.clientId, f.id, "/")) }.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Ic(R.drawable.ic_folder, MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(f.name + if (f.readOnly) "  · read-only" else "", Modifier.weight(1f))
+                                    Text("Open", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
             }
 
             item { Section("On this Wi-Fi") }
@@ -358,9 +394,13 @@ internal fun KV(k: String, v: String) = Row {
 
 @Composable
 fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
-    val link = model.links.find { it.deviceId == screen.deviceId }
+    val web = model.isWeb(screen.deviceId)
+    val browsers by model.browsers.collectAsState()
+    val link = if (web) model.webLink(screen.deviceId, browsers) else model.links.find { it.deviceId == screen.deviceId }
     val s = model.status[screen.deviceId]
-    val folder = s?.folders?.find { it.id == screen.folderId }
+    val folder = if (web) browsers.find { "web~" + it.clientId == screen.deviceId }?.shares?.find { it.id == screen.folderId }
+        ?.let { com.axaption.cloudax.Folder(it.id, it.name, "", it.readOnly) }
+    else s?.folders?.find { it.id == screen.folderId }
     if (link == null) {
         LaunchedEffect(Unit) { nav.back() }
         return
@@ -377,10 +417,10 @@ fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
     var deleteFor by remember { mutableStateOf<Entry?>(null) }
     var newFolder by remember { mutableStateOf(false) }
 
-    val canWrite = folder != null && !folder.readOnly && s.permissions.contains("files.write")
-    val canDelete = folder != null && !folder.readOnly && s.permissions.contains("files.delete")
-    // "via~…" / "web~…": a phone's or browser's folder that the PC passes on
-    val passedOn = screen.folderId.contains('~')
+    val canWrite = folder != null && !folder.readOnly && (web || s?.permissions?.contains("files.write") == true)
+    val canDelete = folder != null && !folder.readOnly && (web || s?.permissions?.contains("files.delete") == true)
+    // "via~…" / "web~…": a phone's or browser's folder that the PC passes on; web: a browser sharing with this phone
+    val passedOn = web || screen.folderId.contains('~')
 
     LaunchedEffect(path, reload) {
         runCatching { model.list(link, screen.folderId, path) }
@@ -388,7 +428,7 @@ fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
             .onFailure { loadError = it.message }
     }
 
-    fun act(ok: String, block: com.axaption.cloudax.net.Agent.() -> Unit) {
+    fun act(ok: String, block: com.axaption.cloudax.net.FileOps.() -> Unit) {
         scope.launch {
             runCatching { model.run(link, block) }
                 .onSuccess { snack.showSnackbar(ok); reload++ }
@@ -478,7 +518,7 @@ fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
                     MenuItem(R.drawable.ic_edit, "Rename", enabled = canWrite) { menuFor = null; renameFor = e }
                     MenuItem(R.drawable.ic_swap, "Move to another folder", enabled = canWrite) { menuFor = null; moveFor = e }
                     MenuItem(R.drawable.ic_delete, "Delete", enabled = canDelete) { menuFor = null; deleteFor = e }
-                    if (!canWrite || !canDelete) Text("Some actions are off: allow them for this phone on the PC under Connected apps.",
+                    if (!web && (!canWrite || !canDelete)) Text("Some actions are off: allow them for this phone on the PC under Connected apps.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                 }
             },
@@ -496,7 +536,8 @@ fun FilesScreen(model: AppModel, nav: Nav, screen: Screen.Files) {
         }
     }
     deleteFor?.let { e ->
-        val where = if (passedOn) "It's deleted on ${folder?.name?.substringBefore(" · ") ?: "that device"}, possibly permanently."
+        val where = if (web) "It's deleted on ${link.name}, possibly permanently."
+                    else if (passedOn) "It's deleted on ${folder?.name?.substringBefore(" · ") ?: "that device"}, possibly permanently."
                     else "It goes to the Recycle Bin on ${link.name}."
         Confirm("Delete ${e.name}?", where, "Delete", { deleteFor = null }) {
             deleteFor = null; act(if (passedOn) "Deleted" else "Moved to Recycle Bin") { delete(screen.folderId, joinPath(path, e.name)) }

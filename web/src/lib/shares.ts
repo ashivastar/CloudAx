@@ -201,8 +201,8 @@ export const shareActions = {
 
 // ---------------------------------------------------------------- hub loops
 
-/** Only CloudAx for Windows carries browser shares today. */
-const isHub = (l: Link) => l.lastDevice?.platform === "windows";
+/** CloudAx for Windows and Android carry browser shares (relay). */
+const isHub = (l: Link) => l.lastDevice?.platform === "windows" || l.lastDevice?.platform === "android";
 const loops = new Map<string, { stop: boolean }>();
 let wakers: (() => void)[] = [];
 
@@ -266,11 +266,11 @@ async function loop(deviceId: string, flag: { stop: boolean }) {
         signal: AbortSignal.timeout(8000),
       });
       if (r.status === 404 || r.status === 405) {
-        setHub(deviceId, "unsupported", "Update CloudAx on this PC to share folders from a browser.");
+        setHub(deviceId, "unsupported", "Update CloudAx on this device to share folders from a browser.");
         await sleep(60000);
         continue;
       }
-      if (!r.ok) throw new Error(r.status === 401 ? "This PC removed this browser. Pair again." : `The PC answered ${r.status}`);
+      if (!r.ok) throw new Error(r.status === 401 ? "This device removed this browser. Pair again." : `The device answered ${r.status}`);
       if (sent !== lastSent && folders.length) log(`Sharing ${folders.length} folder(s) through ${link.lastDevice.name}`);
       lastSent = sent;
       setHub(deviceId, "online");
@@ -283,7 +283,7 @@ async function loop(deviceId: string, flag: { stop: boolean }) {
       if (n.status === 200) void runJob(link, await n.json());
       else if (n.status !== 204) await sleep(3000);
     } catch (e) {
-      const msg = (e as Error).name === "TimeoutError" ? "The PC didn't answer" : (e as Error).message === "Failed to fetch" ? "Can't reach this PC" : (e as Error).message;
+      const msg = (e as Error).name === "TimeoutError" ? "The device didn't answer" : (e as Error).message === "Failed to fetch" ? "Can't reach this device (is CloudAx open on it?)" : (e as Error).message;
       setHub(deviceId, "offline", msg);
       await sleep(5000);
     }
@@ -408,7 +408,7 @@ async function runJob(link: Link, job: Job) {
           headers: { ...auth, "Content-Type": "application/octet-stream" },
           body: file,
         });
-        if (!r.ok) throw new JobError(502, "Couldn't send the file to the PC");
+        if (!r.ok) throw new JobError(502, "Couldn't send the file");
         log(`${who} downloaded ${name}`);
         break;
       }
@@ -418,7 +418,7 @@ async function runJob(link: Link, job: Job) {
         const dir = await dirAt(root, segments(job.path));
         if (await exists(dir, name)) throw new JobError(409, `${name} already exists here`);
         const r = await fetch(`${base}/api/v1/relay/data?id=${encodeURIComponent(job.id)}`, { headers: auth, cache: "no-store" });
-        if (!r.ok || !r.body) throw new JobError(502, "Couldn't get the file from the PC");
+        if (!r.ok || !r.body) throw new JobError(502, "Couldn't get the file");
         const fh = await dir.getFileHandle(name, { create: true });
         const w = await fh.createWritable();
         await r.body.pipeTo(w as unknown as WritableStream<Uint8Array>);

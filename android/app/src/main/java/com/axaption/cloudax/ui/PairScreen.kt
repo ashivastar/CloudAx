@@ -294,6 +294,24 @@ private fun ReceiveTab(model: AppModel, say: (String) -> Unit) {
         }
     }
 
+    Section("Chromebox (Chrome)")
+    Panel {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Pair a Chromebox straight with this phone. Send it the CloudAx launcher file (Quick Share, Drive, …) and open the file there: Chrome opens CloudAx on this phone. Then on the Chromebox tap + → Send pairing request and accept it here.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!receiving) Text("Turn on receiving first, so the Chromebox can reach this phone.", style = MaterialTheme.typography.bodySmall, color = Warn)
+            PrimaryButton("Send launcher to Chromebox", enabled = receiving, icon = R.drawable.ic_upload) {
+                val f = model.launcherFile()
+                val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/html").putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                ctx.startActivity(android.content.Intent.createChooser(send, "Send CloudAx launcher"))
+            }
+            Text("Chrome shows a one-time warning for the phone's own certificate: Advanced → Proceed. The Chromebox's shared folders then appear on this phone's Devices tab while its CloudAx tab is open.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
     Section("Pairing code")
     Panel {
         Column(Modifier.fillMaxWidth().animateContentSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {

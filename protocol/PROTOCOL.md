@@ -133,6 +133,13 @@ Its certificate is the Android Keystore identity key's own certificate, so the p
 Differences: `fs/move` returns 501; `fs/delete` is permanent (no recycle bin); folders are picked through the
 Storage Access Framework and their `path` is a display label.
 
+The phone is also a **hub for browsers**, like the PC: it serves the same web panel (bundled in the APK) for paths outside
+`/api/`, answers CORS preflights for panels served by CloudAx devices (`https://<ip>:471xx`, plus the development and hosted
+panels; other origins get 403), accepts pairing requests from browsers, and carries the browser-share relay
+(`/relay/shares`, `/relay/next`, `/relay/done`, `/relay/data`, same as 6.3). `GET /api/v1/peers` returns what its LAN
+discovery sees. So a Chromebox pairs straight with a phone, opens the phone's folders, and shares its own folders with the
+phone (shown under *Browsers sharing with this phone*) without a PC. Only while CloudAx is open on the phone with Share on.
+
 ### 6.2 ChromeOS / Linux agent
 
 The ChromeOS app (Python) serves the same routes on port 47102 while sharing is on, with a self-signed certificate
@@ -183,7 +190,11 @@ the receiver (pinned to the key it saw). If the request is accepted, the receive
 `https://<sender ip>:<port>` with that token and the sender activates the reserved client — one Accept pairs both
 directions. If the request is rejected or expires, the reservation is dropped. An existing link to the same key is kept.
 
-**Browsers.** A browser can send a request to the PC it is served from (no `back`). It can't receive one, so a Chromebox
+**Launcher.** `GET /launcher-template.html` is a self-contained page with a `/*CLOUDAX_DEVICES*/[]` placeholder. The
+panel and the phone fill it with the paired devices' addresses and save it as `CloudAx.html`; opened from a Chromebox's
+files, it probes each device (`/api/v1/info`, no-cors) and opens the first that answers.
+
+**Browsers.** A browser can send a request to the device it is served from, or to a phone/PC its paired devices see (no `back`). It can't receive one, so a Chromebox
 receives *through the PC*: with the **Manage pairing** permission (off by default, granted on the PC under Connected apps) the
 panel shows the PC's addresses, Wi-Fi name and code, answers the PC's requests, and asks the PC to pair with devices
 (`/api/v1/pairing/*`). Devices paired that way are linked to the PC, so their folders reach the Chromebox through the hub (6.3).

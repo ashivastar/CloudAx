@@ -1,5 +1,15 @@
 # CloudAx for ChromeOS
 
+## Quickest: CloudAx.html (Chrome, nothing to install)
+
+Copy **[CloudAx.html](CloudAx.html)** to the Chromebox (e.g. My files) and open it. It opens CloudAx in Chrome on your
+phone or PC — whichever answers. The first time, type the device's address (CloudAx on it → Pair a device → Receive
+pairing request, e.g. `192.168.1.2:47102`); Chrome remembers it. The phone can also send a launcher that already has its
+address (+ → Receive pairing request → Send launcher to Chromebox), and the web panel has **Save launcher**.
+Same file as `web/public/launcher-template.html` (keep them in sync).
+
+## Linux app (optional)
+
 Runs in ChromeOS's **Linux development environment** (Crostini, Debian 12) on devices like the HP Chromebox G3.
 Python 3 + **GTK 4 / libadwaita**, packaged as a `.deb` (~30 KB) whose dependencies come from Debian's own archive.
 

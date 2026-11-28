@@ -114,6 +114,7 @@ export const agent = {
   pairing: (base: string, token: string) => call<PairingInfo>(base, "/api/v1/pairing", { token, timeoutMs: 6000 }),
   pairingPost: (base: string, token: string, what: "code" | "answer" | "scan" | "send", body: unknown) =>
     call<{ ok?: boolean; code?: string; name?: string }>(base, `/api/v1/pairing/${what}`, { token, method: "POST", body, timeoutMs: 20000 }),
+  peers: (base: string, token: string) => call<(PairNear & { lastSeen: number })[]>(base, "/api/v1/peers", { token, timeoutMs: 5000 }),
   device: (base: string, token: string) => call<DeviceWire>(base, "/api/v1/device", { token, timeoutMs: 4000 }),
   folders: (base: string, token: string) => call<SharedFolder[]>(base, "/api/v1/folders", { token }),
   list: (base: string, token: string, folder: string, path: string) =>

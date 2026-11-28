@@ -35,6 +35,14 @@ bool OriginAllowed(const std::string& origin) {
   static const char* fixed[] = {"http://localhost:3000", "http://127.0.0.1:3000", "https://connect.axaption.com"};
   for (auto o : fixed)
     if (origin == o) return true;
+  // Panels served by CloudAx devices on the LAN (e.g. a phone): https://<ip>:471xx
+  if (origin.rfind("https://", 0) == 0) {
+    size_t c = origin.rfind(':');
+    std::string host = origin.substr(8, c == std::string::npos ? 0 : c - 8), port = c == std::string::npos ? "" : origin.substr(c + 1);
+    if (!host.empty() && host.find_first_not_of("0123456789abcdefABCDEF.:[]") == std::string::npos && port.size() == 5 && port.rfind("471", 0) == 0 &&
+        port.find_first_not_of("0123456789") == std::string::npos)
+      return true;
+  }
   std::lock_guard lk(App::I().mu);
   return !App::I().cfg.webPanelUrl.empty() && origin == OriginOf(App::I().cfg.webPanelUrl);
 }

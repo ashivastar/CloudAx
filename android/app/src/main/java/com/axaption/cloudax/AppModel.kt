@@ -23,6 +23,8 @@ import com.axaption.cloudax.core.SecureStore
 import com.axaption.cloudax.net.Agent
 import com.axaption.cloudax.net.AgentError
 import com.axaption.cloudax.net.Discovery
+import com.axaption.cloudax.net.FileOps
+import com.axaption.cloudax.share.BrowserRelay
 import com.axaption.cloudax.share.PhoneServer
 import com.axaption.cloudax.share.SafFs
 import com.axaption.cloudax.share.ShareStore
@@ -106,20 +108,49 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     private val safFs = SafFs(app)
     private val _shareLog = MutableStateFlow<List<String>>(emptyList())
     val shareLog: StateFlow<List<String>> = _shareLog
-    private val server = PhoneServer(app, share, safFs, { phoneName }) { msg ->
+    /** Folders that browsers (e.g. a Chromebox) share with this phone. */
+    val relay = BrowserRelay(java.io.File(app.cacheDir, "relay")).also { it.clearTemp() }
+    private val _browsers = MutableStateFlow<List<BrowserRelay.Browser>>(emptyList())
+    val browsers: StateFlow<List<BrowserRelay.Browser>> = _browsers
+
+    private val server: PhoneServer = PhoneServer(app, share, safFs, { phoneName }, relay, { peersJson() }) { msg ->
         val t = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())
         _shareLog.update { (listOf("$t  $msg") + it).take(50) }
     }
     fun phoneIp(): String? = server.localIp()
     private var visible = false
 
-    val discovery = Discovery(app, { phoneName }, { server.port })
+    val discovery: Discovery = Discovery(app, { phoneName }, { server.port })
+
+    private fun peersJson(): JSONArray = JSONArray().apply {
+        discovery.peers.value.forEach {
+            put(JSONObject().put("id", it.id).put("name", it.name).put("platform", it.platform).put("fingerprint", it.fingerprint)
+                .put("ip", it.ip).put("tlsPort", it.tlsPort).put("lastSeen", it.lastSeen))
+        }
+    }
+
+    fun isWeb(deviceId: String) = deviceId.startsWith("web~")
+
+    /** A stand-in link for a browser sharing with this phone (no address: it comes to us). */
+    fun webLink(deviceId: String, list: List<BrowserRelay.Browser> = _browsers.value): Link? =
+        list.find { "web~" + it.clientId == deviceId }?.let { Link(deviceId, it.clientName.removeSuffix(" (web panel)"), "web", "", 0, "", "", 0) }
+
+    private fun ops(link: Link): FileOps = if (isWeb(link.deviceId)) {
+        val cid = link.deviceId.removePrefix("web~")
+        object : FileOps {
+            override fun mkdir(folder: String, path: String, name: String) = relay.control(cid, JSONObject().put("op", "mkdir").put("folder", folder).put("path", path).put("name", name))
+            override fun rename(folder: String, path: String, name: String) = relay.control(cid, JSONObject().put("op", "rename").put("folder", folder).put("path", path).put("name", name))
+            override fun move(folder: String, path: String, target: String) = relay.control(cid, JSONObject().put("op", "move").put("folder", folder).put("path", path).put("target", target))
+            override fun delete(folder: String, path: String) = relay.control(cid, JSONObject().put("op", "delete").put("folder", folder).put("path", path))
+        }
+    } else agent(link)
 
     private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: StateFlow<List<Transfer>> = _transfers
     private val cancelFlags = HashMap<Long, AtomicBoolean>()
     private var nextId = 1L
     private var pollJob: Job? = null
+    private var browserJob: Job? = null
 
     // ------------------------------------------------------------ lifecycle
 
@@ -129,6 +160,12 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         applySharing()
         if (visible) {
             discovery.start(viewModelScope)
+            if (browserJob?.isActive != true) browserJob = viewModelScope.launch {
+                while (isActive) {
+                    _browsers.value = relay.online()
+                    delay(2000)
+                }
+            }
             if (pollJob?.isActive != true) {
                 pollJob = viewModelScope.launch {
                     while (isActive) {
@@ -140,6 +177,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         } else {
             discovery.stop()
             pollJob?.cancel()
+            browserJob?.cancel()
         }
     }
 
@@ -411,6 +449,18 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         return Nearby(info.optString("id"), stripSuffix(info.optString("name")), info.optString("platform"), fp, ip, 47102)
     }
 
+    /** CloudAx.html for a Chromebox: opening it in Chrome goes straight to this phone's (or a paired PC's) panel. */
+    fun launcherFile(): java.io.File {
+        val urls = mutableListOf<Pair<String, String>>()
+        val ip = phoneIp()
+        if (share.current.enabled && share.current.serverPort > 0 && ip != null) urls += "https://$ip:${share.current.serverPort}" to phoneName
+        links.filter { it.platform == "windows" }.forEach { urls += "https://${it.host}:${it.port}" to it.name }
+        val dir = java.io.File(app.cacheDir, "share").apply { mkdirs() }
+        val devices = JSONArray().apply { urls.forEach { (u, n) -> put(JSONObject().put("url", u).put("name", n)) } }.toString().replace("<", "\\u003c")
+        val html = app.assets.open("web/launcher-template.html").use { it.readBytes().decodeToString() }.replace("/*CLOUDAX_DEVICES*/[]", devices)
+        return java.io.File(dir, "CloudAx.html").apply { writeText(html) }
+    }
+
     /** Wi-Fi name; Android only reveals it with the location permission (and location on). */
     fun wifiName(): String? = runCatching {
         val wm = app.applicationContext.getSystemService(WifiManager::class.java)
@@ -420,14 +470,20 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ files
 
     suspend fun list(link: Link, folder: String, path: String): List<Entry> = withContext(Dispatchers.IO) {
-        val arr = agent(link).list(folder, path)
+        val arr = if (isWeb(link.deviceId)) relay.list(link.deviceId.removePrefix("web~"), folder, path) else agent(link).list(folder, path)
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             Entry(o.getString("name"), o.optString("kind") == "dir", o.optLong("size"), o.optLong("modified"))
         }.sortedWith(compareBy<Entry>({ !it.dir }, { it.name.lowercase() }))
     }
 
-    suspend fun run(link: Link, block: Agent.() -> Unit) = withContext(Dispatchers.IO) { agent(link).block() }
+    suspend fun run(link: Link, block: FileOps.() -> Unit) = withContext(Dispatchers.IO) {
+        try {
+            ops(link).block()
+        } catch (e: BrowserRelay.RelayError) {
+            throw AgentError(e.message ?: "Failed", e.status)
+        }
+    }
 
     private fun addTransfer(t: Transfer): AtomicBoolean {
         val flag = AtomicBoolean(false)
@@ -463,7 +519,15 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
             }
             try {
                 resolver.openOutputStream(uri)!!.use { out ->
-                    agent(link).download(folder.id, joinPath(parent, entry.name), out,
+                    if (isWeb(link.deviceId)) {
+                        val f = relay.fetch(link.deviceId.removePrefix("web~"), folder.id, joinPath(parent, entry.name))
+                        try {
+                            updateTransfer(id) { it.copy(size = f.length()) }
+                            f.inputStream().use { BrowserRelay.copy(it, out) }
+                        } finally {
+                            f.delete()
+                        }
+                    } else agent(link).download(folder.id, joinPath(parent, entry.name), out,
                         { done, total -> updateTransfer(id) { it.copy(done = done, size = if (total > 0) total else it.size) } },
                         { flag.get() })
                 }
@@ -492,6 +556,19 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
             val flag = addTransfer(Transfer(id, true, link.name, name, maxOf(size, 0), 0, TState.Hashing))
             viewModelScope.launch(Dispatchers.IO) {
                 try {
+                    if (isWeb(link.deviceId)) {
+                        // stage a copy, then the browser pulls it through the relay
+                        val f = relay.tempFile()
+                        try {
+                            resolver.openInputStream(uri)!!.use { input -> f.outputStream().use { BrowserRelay.copy(input, it) } }
+                            updateTransfer(id) { it.copy(state = TState.Running, size = f.length()) }
+                            relay.store(link.deviceId.removePrefix("web~"), folder.id, parent, name, f)
+                        } finally {
+                            f.delete()
+                        }
+                        updateTransfer(id) { it.copy(state = TState.Done, done = it.size, note = "Saved by ${link.name}") }
+                        return@launch
+                    }
                     val (sha, counted) = resolver.openInputStream(uri)!!.use { sha256(it, flag) }
                     updateTransfer(id) { it.copy(state = TState.Running, size = counted) }
                     resolver.openInputStream(uri)!!.use { input ->
